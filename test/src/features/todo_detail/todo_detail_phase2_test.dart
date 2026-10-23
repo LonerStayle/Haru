@@ -223,6 +223,20 @@ void main() {
     expect(find.textContaining('다른 곳에서 삭제돼 닫았어요'), findsNothing);
   });
 
+  // 방금 만든 항목을 열면 목록 스트림이 아직 그 항목을 싣지 않은 순간이 있다 —
+  // DB 에 있으면 지워진 게 아니다 (생성 직후 "다른 곳에서 삭제돼 닫았어요").
+  testWidgets('목록에 아직 없어도 DB 에 있으면 닫지 않는다', (tester) async {
+    final p = make('p');
+    await repo.upsert(p);
+    final stream = await mount(tester, p, [p]);
+
+    stream.add(const []);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TodoDetailScreen), findsOneWidget);
+    expect(find.textContaining('다른 곳에서 삭제돼 닫았어요'), findsNothing);
+  });
+
   testWidgets('하위가 없으면 빈 상태에 "하위 추가" 버튼', (tester) async {
     final p = make('p');
     await mount(tester, p, [p]);
