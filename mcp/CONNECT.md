@@ -9,6 +9,16 @@
 
 > 둘 다 같은 도구 6개(`list_categories`, `list_todos`, `add_todos`, `update_todo`, `set_status`, `delete_todos`)를 제공합니다.
 
+### 다른 컴퓨터에서 연결할 때
+
+**원격 방식을 쓰십시오.** 그 컴퓨터에는 저장소·Deno·하루 앱이 필요 없습니다.
+
+1. **원래 맥**에서 아래 "원격 URL" 명령으로 URL 을 복사해 비밀번호 관리자 등 안전한 곳에 보관합니다.
+   토큰 파일(`~/.config/haru-mcp/remote_token`)과 `.env.local` 은 원래 맥에만 있습니다. git 에는 없습니다.
+2. **다른 컴퓨터**에서 아래 "제품별 설정" 중 쓰는 제품의 **원격** 예시에 그 URL 을 넣습니다.
+
+로컬 방식 예시의 `/Users/seobi/...` 경로는 원래 맥 기준입니다. 다른 컴퓨터에서 로컬 방식을 쓰려면 그곳의 경로로 바꾸고, `.env.local` 복사와 `deno task login` 도 새로 해야 합니다 (README §1).
+
 ---
 
 ## 공통 값
