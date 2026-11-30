@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "strict": true
+  },
+  "fmt": {
+    "lineWidth": 120
+  },
+  "tasks": {
+    "serve": "deno run --frozen --allow-net --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,HARU_ENV_FILE,HARU_TZ,HARU_MCP_STORE,HARU_SESSION_FILE,HOME --allow-read=../../.env.local,$HOME/.config/haru-mcp --allow-write=$HOME/.config/haru-mcp main.ts serve",
+    "login": "deno run --frozen --allow-net --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,HARU_ENV_FILE,HARU_TZ,HARU_MCP_STORE,HARU_SESSION_FILE,HOME --allow-read=../../.env.local,$HOME/.config/haru-mcp --allow-write=$HOME/.config/haru-mcp main.ts login",
+    "status": "deno run --frozen --allow-net --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,HARU_ENV_FILE,HARU_TZ,HARU_MCP_STORE,HARU_SESSION_FILE,HOME --allow-read=../../.env.local,$HOME/.config/haru-mcp --allow-write=$HOME/.config/haru-mcp main.ts status",
+    "logout": "deno run --frozen --allow-net --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,HARU_ENV_FILE,HARU_TZ,HARU_MCP_STORE,HARU_SESSION_FILE,HOME --allow-read=../../.env.local,$HOME/.config/haru-mcp --allow-write=$HOME/.config/haru-mcp main.ts logout",
+    "check": "deno check --frozen main.ts main_test.ts smoke_test.ts",
+    "test": "deno test --frozen --allow-run --allow-read --allow-write --allow-env --allow-net=127.0.0.1"
+  }
+}
