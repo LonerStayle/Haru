@@ -384,7 +384,12 @@ async function ask(question: string): Promise<string | null> {
   return new TextDecoder().decode(new Uint8Array(bytes)).replace(/\r$/, "");
 }
 
-async function login(): Promise<number> {
+/**
+ * 인자 없이: 이메일·코드를 차례로 묻는다 (터미널용).
+ * `login <email>`: 코드 메일만 보내고 끝난다. `login <email> <code>`: 코드만 확인한다.
+ * 입력을 받을 수 없는 환경(Claude Code 의 `!` 명령 등)은 두 단계 인자 방식을 쓴다.
+ */
+async function login(args: string[] = []): Promise<number> {
   const { config, problem } = loadSupabaseConfig();
   if (!config) {
     console.error(problem);
@@ -393,21 +398,28 @@ async function login(): Promise<number> {
   const path = sessionFilePath();
   const client = makeClient(config, new FileSessionStorage(path));
 
-  const email = (await ask("하루 계정 이메일:"))?.trim();
+  const email = (args[0] ?? await ask("하루 계정 이메일:"))?.trim();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     console.error("이메일 형식이 올바르지 않습니다.");
+    console.error("입력창이 없는 환경이면: `deno task login 이메일` → 메일 확인 → `deno task login 이메일 코드`");
     return 1;
   }
-  const sent = await client.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
-  if (sent.error) {
-    console.error(`인증 코드 메일을 보내지 못했습니다: ${sent.error.message}`);
-    console.error("(앱에 이미 가입된 이메일만 로그인할 수 있습니다.)");
-    return 1;
+  if (args[1] === undefined) {
+    const sent = await client.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
+    if (sent.error) {
+      console.error(`인증 코드 메일을 보내지 못했습니다: ${sent.error.message}`);
+      console.error("(앱에 이미 가입된 이메일만 로그인할 수 있습니다.)");
+      return 1;
+    }
+    if (args[0] !== undefined) {
+      console.error(`인증 코드 메일을 보냈습니다. 받은 코드로 \`deno task login ${email} <코드>\` 를 실행하세요.`);
+      return 0;
+    }
+    console.error(
+      "메일로 받은 인증 코드를 입력하세요. (메일에 링크만 있고 숫자 코드가 없다면 README 의 '메일 템플릿' 참고)",
+    );
   }
-  console.error(
-    "메일로 받은 인증 코드를 입력하세요. (메일에 링크만 있고 숫자 코드가 없다면 README 의 '메일 템플릿' 참고)",
-  );
-  const token = (await ask("인증 코드:"))?.replace(/\s+/g, "");
+  const token = (args[1] ?? await ask("인증 코드:"))?.replace(/\s+/g, "");
   if (!token || !/^\d{6,10}$/.test(token)) {
     console.error("인증 코드는 숫자 6자리입니다.");
     return 1;
@@ -476,7 +488,7 @@ async function status(): Promise<number> {
   return 0;
 }
 
-const USAGE = "사용법: main.ts [serve|login|logout|status]";
+const USAGE = "사용법: main.ts [serve|login [이메일 [코드]]|logout|status]";
 
 if (import.meta.main) {
   const cmd = Deno.args[0] ?? "serve";
@@ -485,7 +497,7 @@ if (import.meta.main) {
       await serve();
       break;
     case "login":
-      Deno.exit(await login());
+      Deno.exit(await login(Deno.args.slice(1)));
       break;
     case "logout":
       Deno.exit(await logout());

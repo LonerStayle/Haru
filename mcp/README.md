@@ -23,6 +23,9 @@ Claude 가 하루의 할 일을 조회·추가·상태 변경·수정·삭제할
 ```sh
 cd <하루 저장소>/mcp/local
 deno task login     # 이메일 입력 → 메일로 온 6자리 코드 입력
+# 입력창이 없는 곳(Claude Code 의 ! 명령 등)에서는 두 단계로:
+deno task login 이메일          # 코드 메일 발송
+deno task login 이메일 123456   # 받은 코드로 로그인
 deno task status    # 로그인 상태 확인
 deno task logout    # 서버에서 이 세션 무효화 + 세션 파일 삭제
 ```
