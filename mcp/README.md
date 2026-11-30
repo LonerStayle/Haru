@@ -138,3 +138,23 @@ cd ../../supabase/functions/_shared/haru_mcp && deno task test   # 공용 코어
 `HARU_MCP_STORE=memory` 는 테스트 전용 숨은 스위치입니다 (실제 데이터 대신 메모리 스토어로 실행).
 
 ## 원격 (claude.ai)
+
+폰·웹의 claude.ai 에서 쓰려면 Edge Function 으로 배포하고, 비밀 URL 을 커스텀 커넥터로 등록합니다.
+URL 에 든 토큰이 곧 비밀번호입니다. 아는 사람은 누구나 할 일을 읽고 쓸 수 있으니 공유하지 마십시오.
+
+| 단계 | 명령·작업 |
+|---|---|
+| CLI 설치·로그인 (1회) | `brew install supabase/tap/supabase` → `supabase login` |
+| 프로젝트 연결 (1회) | 저장소 루트에서 `supabase link --project-ref <프로젝트ref>` (`SUPABASE_URL` 의 앞부분) |
+| 토큰 만들기 | `openssl rand -hex 32` (64자) |
+| 사용자 id | `jq -r .user.id ~/.config/haru-mcp/session.json` (로컬 로그인 후), 또는 대시보드 → Authentication → Users |
+| 비밀값 등록 | `supabase secrets set HARU_MCP_TOKEN=<토큰> HARU_USER_ID=<사용자 id>` |
+| 배포 | `supabase functions deploy haru-mcp --no-verify-jwt` |
+| claude.ai 등록 | 설정 → 커넥터 → 커스텀 커넥터 추가 → URL `https://<프로젝트ref>.supabase.co/functions/v1/haru-mcp/<토큰>` (OAuth 칸은 비움) |
+
+- `--no-verify-jwt` 가 빠지면 claude.ai 요청이 Supabase 게이트웨이에서 401 로 막힙니다.
+- `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY` 는 Edge 런타임이 자동으로 넣어 줍니다. 등록하지 마십시오.
+- `HARU_MCP_STORE` 는 로컬 테스트 전용입니다. 배포 환경에 절대 설정하지 마십시오.
+- 토큰이 틀리거나 설정이 없으면 빈 본문 404 를 돌려줍니다 (함수의 존재를 숨김).
+- **토큰 교체**: 새 토큰으로 `supabase secrets set HARU_MCP_TOKEN=…` → claude.ai 커넥터 URL 을 새 토큰으로 바꿈. 예전 URL 은 즉시 막힙니다.
+- 데스크톱 앱에서 커넥터를 추가하면 같은 계정의 폰 claude.ai 앱에서도 쓸 수 있습니다.
