@@ -8,6 +8,8 @@ Claude 가 하루의 할 일을 조회·추가·상태 변경·수정·삭제할
 | 맥 로컬 (`mcp/local/main.ts`, Deno, stdio) | Claude Code, Claude Desktop | 이메일 OTP 로 한 번 로그인 → `~/.config/haru-mcp/session.json` (권한 600) |
 | Supabase Edge Function (`supabase/functions/haru-mcp`) | claude.ai (폰·웹) 커스텀 커넥터 | 아래 "원격 (claude.ai)" 참고 |
 
+다른 에이전트 제품(ChatGPT·Codex·Gemini CLI·Cursor·VS Code 등) 연결법: [`CONNECT.md`](CONNECT.md)
+
 도구 정의와 데이터 규칙은 `supabase/functions/_shared/haru_mcp/` 에 한 번만 구현되어 있고, 두 진입점이 같은 코드를 씁니다.
 설계 문서: `docs/features/2026-11-30-haru-mcp/haru-mcp-design.md`
 
