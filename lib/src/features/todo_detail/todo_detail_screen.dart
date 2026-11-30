@@ -202,8 +202,16 @@ class _TodoDetailViewState extends ConsumerState<TodoDetailView> {
     if (_goneHandled) return;
     _goneHandled = true;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+    final repo = ref.read(todoRepositoryProvider);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // 목록 스트림은 저장 직후 한 박자 늦게 새 항목을 실을 수 있다 — 그 틈에 "목록에
+      // 없다" 만 보고 닫으면 방금 만든 항목이 "다른 곳에서 삭제" 로 닫혔다. DB 로 확인.
+      final stillThere = await repo.getById(last.id) != null;
+      if (!mounted || last.id != widget.parent.id) return;
+      if (stillThere) {
+        _goneHandled = false;
+        return;
+      }
       final self = widget.suppressGoneNotice;
       widget.onGone();
       if (!self && messenger != null && messenger.mounted) {

@@ -194,26 +194,40 @@ class SupabaseRealtimeSync {
       // (1) 로컬 삭제 대기 행 부활 방지, (2) 다른 기기서 삭제된 행 로컬 제거를 한다.
       // outbox 가 없으면(구버전 경로) 삭제 단계를 건너뛰고 upsert-only 로 동작.
       final ob = outbox;
-      final entries = ob == null ? const <OutboxRow>[] : await ob.allOrdered();
+      // outbox 는 **fetchAll 이 끝난 뒤** 읽는다. 먼저 읽어 두면 fetch 도중 새로 만든
+      // 할 일이 "원격에도 없고 미push 도 아닌" 행으로 보여 방금 만들자마자 지워졌다.
+      var entries = const <OutboxRow>[];
+      Future<void> reloadOutbox() async {
+        if (ob != null) entries = await ob.allOrdered();
+      }
+
       Set<String> idsOf(Set<String> kinds) => {
         for (final e in entries)
           if (kinds.contains(e.kind)) e.todoId,
       };
 
+      final fetchStartedAt = DateTime.now().toUtc();
       final remoteAll = await api.fetchAll(userId);
-      final localTodoIds = (await localApply.watchAll().first)
-          .map((t) => t.id)
-          .toSet();
+      await reloadOutbox();
+      final localTodos = await localApply.watchAll().first;
+      // fetch 도중 만들었다가 이미 push 까지 끝나 outbox 에서 빠진 행도 보호 —
+      // snapshot 이 그 행을 담기 전에 찍혔을 수 있다. 다른 기기의 삭제는 realtime 이 전한다.
+      final protectSince = fetchStartedAt.subtract(const Duration(minutes: 1));
       await reconcileTodos(
         remoteAll,
-        localIds: localTodoIds,
+        localIds: localTodos.map((t) => t.id).toSet(),
         pendingDeleteIds: idsOf({'delete'}),
-        pendingUpsertIds: idsOf({'upsert'}),
+        pendingUpsertIds: {
+          ...idsOf({'upsert'}),
+          for (final t in localTodos)
+            if (t.updatedAt.isAfter(protectSince)) t.id,
+        },
         reconcileDeletes: ob != null,
       );
 
       // categories / groups snapshot 재조정 — todos 와 동일 규칙.
       final remoteCategories = await categoriesApi.fetchAll(userId);
+      await reloadOutbox();
       final localCategoryIds = (await categoriesApply.getAll())
           .map((c) => c.id)
           .toSet();
@@ -226,6 +240,7 @@ class SupabaseRealtimeSync {
       );
 
       final remoteGroups = await groupsApi.fetchAll(userId);
+      await reloadOutbox();
       final localGroupIds = (await groupsApply.getAll())
           .map((g) => g.id)
           .toSet();

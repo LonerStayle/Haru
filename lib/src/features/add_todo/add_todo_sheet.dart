@@ -153,9 +153,11 @@ class AddTodoSheet extends ConsumerStatefulWidget {
       constraints: AppPlatform.isDesktop
           ? const BoxConstraints(maxWidth: 640)
           : null,
-      builder: (_) => Padding(
+      // 키보드 높이는 시트 자신의 context 에서 읽는다 — 호출한 화면의 context 는
+      // Scaffold 가 viewInsets 를 0 으로 지워 둬 설명 칸이 키보드에 덮였다.
+      builder: (sheetContext) => Padding(
         padding: EdgeInsets.only(
-          bottom: MediaQuery.of(context).viewInsets.bottom,
+          bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
         ),
         child: AddTodoSheet(
           initialCategory: initialCategory,
