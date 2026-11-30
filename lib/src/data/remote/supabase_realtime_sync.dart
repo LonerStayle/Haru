@@ -125,6 +125,16 @@ class SupabaseRealtimeSync {
             ),
             callback: _handle,
           )
+          // DELETE 는 필터 없이 따로 받는다 — Supabase Realtime 은 filter 가 걸린 구독에
+          // DELETE 이벤트를 보내지 않는다 (old record 에 user_id 가 없어 필터 매칭 불가).
+          // 위 user_id 필터 구독만 두면 다른 기기·MCP 의 삭제가 재시작 전까지 로컬에 남는다
+          // (2026-11-30 실측). payload 엔 id 만 오고, 로컬에 없는 id 삭제는 no-op 라 안전하다.
+          .onPostgresChanges(
+            event: PostgresChangeEvent.delete,
+            schema: 'solo_todo',
+            table: 'todos',
+            callback: _handle,
+          )
           .subscribe();
 
       // categories 채널 — todos 와 동일 패턴. updatedAt 없으므로 remote upsert 단순 적용.
@@ -141,6 +151,16 @@ class SupabaseRealtimeSync {
             ),
             callback: _handleCategory,
           )
+          // DELETE 는 필터 없이 따로 받는다 — Supabase Realtime 은 filter 가 걸린 구독에
+          // DELETE 이벤트를 보내지 않는다 (old record 에 user_id 가 없어 필터 매칭 불가).
+          // 위 user_id 필터 구독만 두면 다른 기기·MCP 의 삭제가 재시작 전까지 로컬에 남는다
+          // (2026-11-30 실측). payload 엔 id 만 오고, 로컬에 없는 id 삭제는 no-op 라 안전하다.
+          .onPostgresChanges(
+            event: PostgresChangeEvent.delete,
+            schema: 'solo_todo',
+            table: 'categories',
+            callback: _handleCategory,
+          )
           .subscribe();
 
       // groups 채널.
@@ -155,6 +175,16 @@ class SupabaseRealtimeSync {
               column: 'user_id',
               value: userId,
             ),
+            callback: _handleGroup,
+          )
+          // DELETE 는 필터 없이 따로 받는다 — Supabase Realtime 은 filter 가 걸린 구독에
+          // DELETE 이벤트를 보내지 않는다 (old record 에 user_id 가 없어 필터 매칭 불가).
+          // 위 user_id 필터 구독만 두면 다른 기기·MCP 의 삭제가 재시작 전까지 로컬에 남는다
+          // (2026-11-30 실측). payload 엔 id 만 오고, 로컬에 없는 id 삭제는 no-op 라 안전하다.
+          .onPostgresChanges(
+            event: PostgresChangeEvent.delete,
+            schema: 'solo_todo',
+            table: 'groups',
             callback: _handleGroup,
           )
           .subscribe();
