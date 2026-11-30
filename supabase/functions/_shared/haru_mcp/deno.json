@@ -1,0 +1,8 @@
+{
+  "compilerOptions": { "strict": true },
+  "fmt": { "lineWidth": 120 },
+  "tasks": {
+    "check": "deno check --frozen *.ts",
+    "test": "deno test --frozen"
+  }
+}
