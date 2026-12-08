@@ -338,6 +338,20 @@ class _TodoTileState extends State<TodoTile> {
           size: 14,
           color: faint,
         ),
+      // 참고 사진이 붙어 있다는 표시 (장수까지 — 2장 이상일 때만 숫자).
+      if (todo.attachments.isNotEmpty)
+        Row(
+          key: const ValueKey('todo-tile-attachment-hint'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.image_outlined, size: 14, color: faint),
+            if (todo.attachments.length > 1)
+              Text(
+                '${todo.attachments.length}',
+                style: theme.textTheme.labelSmall?.copyWith(color: faint),
+              ),
+          ],
+        ),
     ];
 
     final title = HighlightText(

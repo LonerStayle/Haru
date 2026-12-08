@@ -87,6 +87,8 @@ class SupabaseTodosApi implements RemoteTodosApi {
     'end_at': t.endAt?.toUtc().toIso8601String(),
     'is_all_day': t.isAllDay,
     'time_anchor': t.timeAnchor,
+    // 참고 사진 키 목록 (jsonb 배열). 빈 목록도 그대로 보내 원격에서 지운 사진을 비운다.
+    'attachments': t.attachments,
   };
 
   Todo _fromRow(Map<String, dynamic> row) => Todo(
@@ -137,6 +139,10 @@ class SupabaseTodosApi implements RemoteTodosApi {
     timeAnchor: row['time_anchor'] is String
         ? row['time_anchor'] as String
         : 'start',
+    // 참고 사진 — 컬럼 없는 옛 row / null 은 빈 목록.
+    attachments: row['attachments'] is List
+        ? (row['attachments'] as List).whereType<String>().toList()
+        : const [],
   );
 
   /// 미지/누락 시 false. PostgREST 가 bool 을 0/1 num 으로 줄 수도 있어 방어.

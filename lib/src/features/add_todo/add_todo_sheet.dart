@@ -15,10 +15,14 @@ import '../../domain/recurrence_materializer.dart';
 import '../../domain/todo.dart' show Todo, TodoDateMode, TodoStatus, TodoType;
 import '../../ui/widgets/in_progress_triangle.dart';
 import '../../ui/widgets/undone_square.dart';
+import '../../data/attachments/attachment_store.dart';
 import '../ai/ai_json.dart';
 import '../ai/ai_providers.dart';
 import '../ai/paste/ai_paste_draft_panel.dart';
 import '../ai/paste/ai_paste_organizer.dart';
+import '../attachments/attachment_picker.dart';
+import '../attachments/attachment_providers.dart';
+import '../attachments/attachment_strip.dart';
 import '../calendar/calendar_providers.dart';
 import '../calendar/calendar_settings.dart';
 import '../category/categories_controller.dart';
@@ -246,6 +250,23 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
   /// 기본 접힘. 그 칸을 이미 쓰고 있는 항목(설명 있음 / 기간 / 반복)은 펼친 채 연다.
   bool _showMore = false;
 
+  /// 참고 사진 키 — 시트가 들고 있다가 저장 때 함께 싣는다 (닫힘=저장 모델 그대로).
+  /// 복사(prefillFrom)는 물려받지 않는다 — 같은 파일을 두 할 일이 공유하면 한쪽에서
+  /// 뺄 때 다른 쪽 사진까지 사라진다.
+  late List<String> _attachments;
+
+  /// 이 시트에서 새로 넣은 사진. 저장 없이 닫히면(추가 취소 등) 파일을 지운다.
+  final Set<String> _addedAttachments = {};
+
+  /// 저장(onSubmit/onUpdate)에 사진 목록이 실렸는지 — dispose 정리 판단.
+  bool _attachmentsCommitted = false;
+
+  /// 사진 축소·저장 중.
+  bool _attachmentBusy = false;
+
+  /// dispose 에서 ref 를 쓸 수 없어 미리 잡아 둔다.
+  late final AttachmentStore _attachmentStore;
+
   /// edit 모드 (initialTodo != null) 여부 — 시그니처 / 버튼 라벨 / submit 분기 사용.
   bool get _isEditMode => widget.initialTodo != null;
 
@@ -292,6 +313,8 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
     // 물려받지 않는다 (복사본은 항상 새 미완료 항목).
     _doneAt = widget.initialTodo?.doneAt;
     _startedAt = widget.initialTodo?.startedAt;
+    _attachments = [...?widget.initialTodo?.attachments];
+    _attachmentStore = ref.read(attachmentStoreProvider);
     _restoreDateMode(source);
     // 더보기 칸을 이미 쓰는 항목은 펼친 채로 — 숨은 값을 모르고 지나치지 않게.
     // (메모는 본문이 1단에 있으므로 설명만으로는 펼치지 않는다.)
@@ -302,6 +325,7 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         _recurrenceFreq != null ||
         (_type == TodoType.task && (source?.description ?? '').isNotEmpty) ||
         _dateMode == _DateInputMode.range ||
+        _attachments.isNotEmpty ||
         (widget.initialTodo?.isInRecurringSeries ?? false);
     // 캘린더 토글의 초기값 — 편집 모드는 이미 등록돼 있으면 켠 채로 열고,
     // 새 항목은 마지막 선택([CalendarSettings.defaultAddToCalendar])을 이어간다.
@@ -345,7 +369,56 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
   void dispose() {
     _titleCtrl.dispose();
     _descriptionCtrl.dispose();
+    // 저장에 실리지 못한 새 사진(추가 취소·빈 제목 닫힘)은 고아가 되므로 지운다.
+    if (!_attachmentsCommitted && _addedAttachments.isNotEmpty) {
+      unawaited(_attachmentStore.remove(_addedAttachments));
+    }
     super.dispose();
+  }
+
+  // ── 참고 사진 ──────────────────────────────────────────────────────────────
+  Future<void> _addAttachmentImages(List<Uint8List> images) async {
+    if (images.isEmpty || _submitted) return;
+    setState(() {
+      _attachmentBusy = true;
+      _showMore = true;
+    });
+    final keys = await storeAttachments(
+      ref,
+      ScaffoldMessenger.maybeOf(context),
+      images,
+    );
+    if (!mounted || _submitted) {
+      // 처리 중에 시트가 저장·닫혔으면 이 사진들은 어디에도 실리지 못했다.
+      unawaited(_attachmentStore.remove(keys));
+      return;
+    }
+    setState(() {
+      _attachmentBusy = false;
+      _attachments = [..._attachments, ...keys];
+      _addedAttachments.addAll(keys);
+    });
+  }
+
+  void _removeAttachment(String key) {
+    setState(() => _attachments = [..._attachments]..remove(key));
+    // 이 시트에서 넣은 사진은 저장된 적이 없으니 바로 지운다. 원래 있던 사진은
+    // 저장(닫힘) 때 지운다 — 닫힘=저장이라 되돌릴 수 없지만, 저장 전 원격 행이
+    // 아직 그 키를 가리키는 동안 파일이 먼저 사라지지 않게 순서를 지킨다.
+    if (_addedAttachments.remove(key)) {
+      unawaited(_attachmentStore.remove([key]));
+    }
+  }
+
+  /// 편집 저장 직후 — 시트에서 뺀 원래 사진 파일을 정리한다.
+  void _commitEditAttachments() {
+    _attachmentsCommitted = true;
+    final initial = widget.initialTodo;
+    if (initial == null) return;
+    final removed = initial.attachments.where((k) => !_attachments.contains(k));
+    if (removed.isNotEmpty) {
+      unawaited(_attachmentStore.remove(removed.toList()));
+    }
   }
 
   // ── date-repeat — 반복 규칙 핸들러 ─────────────────────────────────────────
@@ -449,6 +522,7 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
     // 이번 저장의 등록 의사를 데코레이터에 알린다 — 토글을 켜면 등록, 끄면 등록 안 함.
     ref.read(calendarIntentProvider)(_addToCalendar);
     widget.onUpdate?.call(updated);
+    _commitEditAttachments();
   }
 
   /// 시트 입력값을 반영한 편집본. edit 모드가 아니면 null.
@@ -501,6 +575,7 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
       // 못하고, 구글 캘린더에 고아 이벤트가 남는다 (기존 결함이 정확히 그것이었다).
       // 링크 해제는 이벤트를 실제로 지운 뒤 동기화 서비스가 한다.
       calendarEventId: initial.calendarEventId,
+      attachments: _attachments,
     );
     return updated;
   }
@@ -538,8 +613,10 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         parentId: widget.parentId,
         recurrence: recurrence,
         recurrenceEndAt: recurrence == null ? null : _recurrenceEndAt,
+        attachments: _attachments,
       ),
     );
+    _attachmentsCommitted = true;
     Navigator.of(context).maybePop();
   }
 
@@ -1089,6 +1166,7 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
       ref.read(calendarIntentProvider)(_addToCalendar);
       // 무변경이면 update 의 _isUnchanged 가드가 no-op 으로 거른다 (자리 튐 없음).
       await widget.onUpdate?.call(edited);
+      _commitEditAttachments();
     }
     if (!mounted) return;
     Navigator.of(context).maybePop();
@@ -1118,6 +1196,7 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
       if (_type == TodoType.task && _dueAt != null && _addToCalendar) '캘린더',
       if (_type == TodoType.task && _dueAt != null && _recurrenceFreq != null)
         '반복',
+      if (_attachments.isNotEmpty) '사진 ${_attachments.length}',
     ];
     return parts.isEmpty ? null : parts.join(' · ');
   }
@@ -1133,6 +1212,20 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         const SizedBox(height: AppTokens.space8),
         _descriptionField(hint: '자세한 내용 (선택)'),
       ],
+      // 참고 사진 — 할 일·메모 공통.
+      const SizedBox(height: AppTokens.space12),
+      _SectionLabel(text: '사진'),
+      const SizedBox(height: AppTokens.space8),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: AttachmentStrip(
+          key: const ValueKey('add-todo-attachments'),
+          keys: _attachments,
+          busy: _attachmentBusy,
+          onAddImages: _addAttachmentImages,
+          onRemove: _removeAttachment,
+        ),
+      ),
       // 기간 — 시작 날짜가 정해진 뒤에 "종료" 를 붙이는 방식.
       if (isTask && _dueAt != null && _dateMode != _DateInputMode.range) ...[
         const SizedBox(height: AppTokens.space12),
@@ -1261,208 +1354,212 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         _submitted = true;
         _applyEdit();
       },
-      child: Material(
-        color: scheme.surface,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(AppTokens.radiusL),
+      // 데스크탑 — 이미지 파일을 시트 위로 끌어놓으면 사진으로 붙는다.
+      child: AttachmentDropZone(
+        onImages: _addAttachmentImages,
+        child: Material(
+          color: scheme.surface,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AppTokens.radiusL),
+            ),
           ),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Shortcuts(
-            shortcuts: <ShortcutActivator, Intent>{
-              const SingleActivator(LogicalKeyboardKey.escape):
-                  const _DismissIntent(),
-              // ⌘Enter / Ctrl+Enter = 저장 — 설명처럼 여러 줄 칸에 있어도 바로 저장.
-              const SingleActivator(LogicalKeyboardKey.enter, meta: true):
-                  const _SubmitIntent(),
-              const SingleActivator(LogicalKeyboardKey.enter, control: true):
-                  const _SubmitIntent(),
-            },
-            child: Actions(
-              actions: <Type, Action<Intent>>{
-                _DismissIntent: CallbackAction<_DismissIntent>(
-                  onInvoke: (_) {
-                    // 카테고리 메뉴가 열려 있으면 Esc 는 메뉴만 닫는다 — 포커스가 제목
-                    // 칸에 남아 있어 메뉴의 Esc 보다 시트의 Esc 가 먼저 받는다.
-                    if (_categoryMenu.isOpen) {
-                      _categoryMenu.close();
-                    } else {
-                      Navigator.of(context).maybePop();
-                    }
-                    return null;
-                  },
-                ),
-                _SubmitIntent: CallbackAction<_SubmitIntent>(
-                  onInvoke: (_) {
-                    _submit();
-                    return null;
-                  },
-                ),
+          child: SafeArea(
+            top: false,
+            child: Shortcuts(
+              shortcuts: <ShortcutActivator, Intent>{
+                const SingleActivator(LogicalKeyboardKey.escape):
+                    const _DismissIntent(),
+                // ⌘Enter / Ctrl+Enter = 저장 — 설명처럼 여러 줄 칸에 있어도 바로 저장.
+                const SingleActivator(LogicalKeyboardKey.enter, meta: true):
+                    const _SubmitIntent(),
+                const SingleActivator(LogicalKeyboardKey.enter, control: true):
+                    const _SubmitIntent(),
               },
-              // 상세 메모를 펼치면 내용이 길어져 화면을 넘어설 수 있다. SingleChildScrollView
-              // 로 감싸 bottom overflow 방지 — 모달 바텀시트는 이미 화면 높이로 max 가
-              // 제한되므로 내부 스크롤로 안전. (unbounded 환경에선 content 로 shrink-wrap.)
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(
-                  AppTokens.space24,
-                  AppTokens.space16,
-                  AppTokens.space24,
-                  AppTokens.space24,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _Grabber(color: scheme.outline),
-                    const SizedBox(height: AppTokens.space16),
-                    // ── 1단: 빠른 입력 ─────────────────────────────────────
-                    // 제목 줄 오른쪽에 카테고리 — 가장 자주 바꾸는 값이라 한 번에 닿게.
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _isEditMode
-                                ? '할 일 편집'
-                                : (_isChildMode ? '하위 항목 추가' : '새 할 일'),
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
+              child: Actions(
+                actions: <Type, Action<Intent>>{
+                  _DismissIntent: CallbackAction<_DismissIntent>(
+                    onInvoke: (_) {
+                      // 카테고리 메뉴가 열려 있으면 Esc 는 메뉴만 닫는다 — 포커스가 제목
+                      // 칸에 남아 있어 메뉴의 Esc 보다 시트의 Esc 가 먼저 받는다.
+                      if (_categoryMenu.isOpen) {
+                        _categoryMenu.close();
+                      } else {
+                        Navigator.of(context).maybePop();
+                      }
+                      return null;
+                    },
+                  ),
+                  _SubmitIntent: CallbackAction<_SubmitIntent>(
+                    onInvoke: (_) {
+                      _submit();
+                      return null;
+                    },
+                  ),
+                },
+                // 상세 메모를 펼치면 내용이 길어져 화면을 넘어설 수 있다. SingleChildScrollView
+                // 로 감싸 bottom overflow 방지 — 모달 바텀시트는 이미 화면 높이로 max 가
+                // 제한되므로 내부 스크롤로 안전. (unbounded 환경에선 content 로 shrink-wrap.)
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppTokens.space24,
+                    AppTokens.space16,
+                    AppTokens.space24,
+                    AppTokens.space24,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _Grabber(color: scheme.outline),
+                      const SizedBox(height: AppTokens.space16),
+                      // ── 1단: 빠른 입력 ─────────────────────────────────────
+                      // 제목 줄 오른쪽에 카테고리 — 가장 자주 바꾸는 값이라 한 번에 닿게.
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _isEditMode
+                                  ? '할 일 편집'
+                                  : (_isChildMode ? '하위 항목 추가' : '새 할 일'),
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: AppTokens.space8),
-                        // "하위 추가" 는 부모 카테고리로 고정 — 보여 주기만 한다.
-                        _CategoryPicker(
-                          controller: _categoryMenu,
-                          onOpenChanged: (open) {
-                            if (!mounted) return;
-                            setState(() => _categoryMenuOpen = open);
-                          },
-                          categories: categories,
-                          groups: groups,
-                          selected: _category,
-                          enabled: !_isChildMode,
-                          // 사용자가 명시 선택 → 신뢰 표시 (자동 보정 대상에서 제외).
-                          onSelect: (c) => setState(() {
-                            _category = c;
-                            _categoryTrusted = true;
-                          }),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppTokens.space12),
-                    TextField(
-                      key: const ValueKey('add-todo-title'),
-                      controller: _titleCtrl,
-                      // 모바일 편집은 보기 겸용이라 키보드를 띄우지 않는다 — 제목을 탭하면 그때 입력.
-                      // 신규 추가·데스크탑은 바로 타이핑하도록 autofocus 유지.
-                      autofocus: !(_isEditMode && AppPlatform.isMobile),
-                      textInputAction: TextInputAction.done,
-                      // multi-line 허용 — 메모장 → 앱 멀티라인 paste 가 \n 그대로 들어와
-                      // [_onTitleChanged] 가 bulk paste 로 감지. 평소 1줄 입력 시각은 minLines.
-                      minLines: 1,
-                      maxLines: 5,
-                      maxLength: 1000,
-                      keyboardType: TextInputType.multiline,
-                      // edit 모드에서는 bulk paste 가 의미 없으므로 단순 setState 만.
-                      onChanged: _isEditMode
-                          ? (_) => setState(() {})
-                          : _onTitleChanged,
-                      onSubmitted: (_) => _submit(),
-                      decoration: InputDecoration(
-                        hintText: _isEditMode
-                            ? '제목을 입력하세요'
-                            : '무엇을 할까요?  (여러 줄 paste = 일괄 추가)',
-                        counterText: '',
-                      ),
-                    ),
-                    // 메모는 본문이 곧 내용이라 1단에 바로 둔다.
-                    if (_type == TodoType.note) ...[
-                      const SizedBox(height: AppTokens.space12),
-                      _descriptionField(hint: '메모 내용 (선택)'),
-                    ],
-                    if (_type == TodoType.task) ...[
-                      const SizedBox(height: AppTokens.space12),
-                      // 날짜 → 시간 → (선택) 종료. 모드를 먼저 고르던 칩 줄은 없앴다.
-                      _QuickDueChips(
-                        today: _today(),
-                        dueAt: _dueAt,
-                        allDay: _dateMode == _DateInputMode.range
-                            ? _rangeAllDay
-                            : _allDay,
-                        onSelectDate: _setQuickDate,
-                        onPickDate: _dateMode == _DateInputMode.range
-                            ? _pickRangeShift
-                            : _pickDueDate,
-                        onPickTime: _dateMode == _DateInputMode.range
-                            ? _pickRangeStartTime
-                            : _pickTime,
-                      ),
-                      if (_dateMode == _DateInputMode.range) ...[
-                        const SizedBox(height: AppTokens.space8),
-                        _RangeSection(
-                          startAt: _dueAt,
-                          endAt: _endAt,
-                          allDay: _rangeAllDay,
-                          invalid: _rangeInvalid,
-                          onPickStartDate: _pickRangeStartDate,
-                          onPickStartTime: _pickRangeStartTime,
-                          onPickEndDate: _pickRangeEndDate,
-                          onPickEndTime: _pickRangeEndTime,
-                          onToggleAllDay: _toggleRangeAllDay,
-                          onClearRange: _clearRange,
-                        ),
-                      ] else if (_dueAt != null) ...[
-                        const SizedBox(height: AppTokens.space8),
-                        _DueRow(
-                          dueAt: _dueAt!,
-                          allDay: _allDay,
-                          anchorEnd: _dateMode == _DateInputMode.endTime,
-                          onPickDate: _pickDueDate,
-                          onMakeAllDay: _makeAllDay,
-                          onSetAnchor: (end) => _setTimeAnchor(end: end),
-                          onClear: _clearDueAt,
-                        ),
-                      ],
-                    ],
-                    const SizedBox(height: AppTokens.space8),
-                    Row(
-                      children: [
-                        _TypeToggle(selected: _type, onSelect: _setType),
-                        const Spacer(),
-                        // 더보기에 담을 게 없으면(메모 추가) 토글도 없다.
-                        if (moreChildren.isNotEmpty)
-                          _MoreToggle(
-                            expanded: _showMore,
-                            summary: _moreSummary(),
-                            onToggle: () =>
-                                setState(() => _showMore = !_showMore),
+                          const SizedBox(width: AppTokens.space8),
+                          // "하위 추가" 는 부모 카테고리로 고정 — 보여 주기만 한다.
+                          _CategoryPicker(
+                            controller: _categoryMenu,
+                            onOpenChanged: (open) {
+                              if (!mounted) return;
+                              setState(() => _categoryMenuOpen = open);
+                            },
+                            categories: categories,
+                            groups: groups,
+                            selected: _category,
+                            enabled: !_isChildMode,
+                            // 사용자가 명시 선택 → 신뢰 표시 (자동 보정 대상에서 제외).
+                            onSelect: (c) => setState(() {
+                              _category = c;
+                              _categoryTrusted = true;
+                            }),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: AppTokens.space12),
+                      TextField(
+                        key: const ValueKey('add-todo-title'),
+                        controller: _titleCtrl,
+                        // 모바일 편집은 보기 겸용이라 키보드를 띄우지 않는다 — 제목을 탭하면 그때 입력.
+                        // 신규 추가·데스크탑은 바로 타이핑하도록 autofocus 유지.
+                        autofocus: !(_isEditMode && AppPlatform.isMobile),
+                        textInputAction: TextInputAction.done,
+                        // multi-line 허용 — 메모장 → 앱 멀티라인 paste 가 \n 그대로 들어와
+                        // [_onTitleChanged] 가 bulk paste 로 감지. 평소 1줄 입력 시각은 minLines.
+                        minLines: 1,
+                        maxLines: 5,
+                        maxLength: 1000,
+                        keyboardType: TextInputType.multiline,
+                        // edit 모드에서는 bulk paste 가 의미 없으므로 단순 setState 만.
+                        onChanged: _isEditMode
+                            ? (_) => setState(() {})
+                            : _onTitleChanged,
+                        onSubmitted: (_) => _submit(),
+                        decoration: InputDecoration(
+                          hintText: _isEditMode
+                              ? '제목을 입력하세요'
+                              : '무엇을 할까요?  (여러 줄 paste = 일괄 추가)',
+                          counterText: '',
+                        ),
+                      ),
+                      // 메모는 본문이 곧 내용이라 1단에 바로 둔다.
+                      if (_type == TodoType.note) ...[
+                        const SizedBox(height: AppTokens.space12),
+                        _descriptionField(hint: '메모 내용 (선택)'),
                       ],
-                    ),
-                    // ── 2단: 더보기 ────────────────────────────────────────
-                    AnimatedSize(
-                      duration: AppTokens.motionFast,
-                      alignment: Alignment.topCenter,
-                      child: !_showMore || moreChildren.isEmpty
-                          ? const SizedBox(width: double.infinity)
-                          : Column(
-                              key: const ValueKey('add-todo-more-section'),
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: moreChildren,
+                      if (_type == TodoType.task) ...[
+                        const SizedBox(height: AppTokens.space12),
+                        // 날짜 → 시간 → (선택) 종료. 모드를 먼저 고르던 칩 줄은 없앴다.
+                        _QuickDueChips(
+                          today: _today(),
+                          dueAt: _dueAt,
+                          allDay: _dateMode == _DateInputMode.range
+                              ? _rangeAllDay
+                              : _allDay,
+                          onSelectDate: _setQuickDate,
+                          onPickDate: _dateMode == _DateInputMode.range
+                              ? _pickRangeShift
+                              : _pickDueDate,
+                          onPickTime: _dateMode == _DateInputMode.range
+                              ? _pickRangeStartTime
+                              : _pickTime,
+                        ),
+                        if (_dateMode == _DateInputMode.range) ...[
+                          const SizedBox(height: AppTokens.space8),
+                          _RangeSection(
+                            startAt: _dueAt,
+                            endAt: _endAt,
+                            allDay: _rangeAllDay,
+                            invalid: _rangeInvalid,
+                            onPickStartDate: _pickRangeStartDate,
+                            onPickStartTime: _pickRangeStartTime,
+                            onPickEndDate: _pickRangeEndDate,
+                            onPickEndTime: _pickRangeEndTime,
+                            onToggleAllDay: _toggleRangeAllDay,
+                            onClearRange: _clearRange,
+                          ),
+                        ] else if (_dueAt != null) ...[
+                          const SizedBox(height: AppTokens.space8),
+                          _DueRow(
+                            dueAt: _dueAt!,
+                            allDay: _allDay,
+                            anchorEnd: _dateMode == _DateInputMode.endTime,
+                            onPickDate: _pickDueDate,
+                            onMakeAllDay: _makeAllDay,
+                            onSetAnchor: (end) => _setTimeAnchor(end: end),
+                            onClear: _clearDueAt,
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: AppTokens.space8),
+                      Row(
+                        children: [
+                          _TypeToggle(selected: _type, onSelect: _setType),
+                          const Spacer(),
+                          // 더보기에 담을 게 없으면(메모 추가) 토글도 없다.
+                          if (moreChildren.isNotEmpty)
+                            _MoreToggle(
+                              expanded: _showMore,
+                              summary: _moreSummary(),
+                              onToggle: () =>
+                                  setState(() => _showMore = !_showMore),
                             ),
-                    ),
-                    const SizedBox(height: AppTokens.space20),
-                    _Actions(
-                      canSubmit: _canSubmit,
-                      onSubmit: _submit,
-                      submitLabel: _isEditMode ? '저장' : '추가',
-                      // 편집은 "닫힘 = 저장" 모델이라 이 버튼도 저장 후 닫는다. 라벨이
-                      // "취소" 면 정반대로 읽혀서 "닫기" 로 둔다 (UX 감사 B2).
-                      dismissLabel: _isEditMode ? '닫기' : '취소',
-                    ),
-                  ],
+                        ],
+                      ),
+                      // ── 2단: 더보기 ────────────────────────────────────────
+                      AnimatedSize(
+                        duration: AppTokens.motionFast,
+                        alignment: Alignment.topCenter,
+                        child: !_showMore || moreChildren.isEmpty
+                            ? const SizedBox(width: double.infinity)
+                            : Column(
+                                key: const ValueKey('add-todo-more-section'),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: moreChildren,
+                              ),
+                      ),
+                      const SizedBox(height: AppTokens.space20),
+                      _Actions(
+                        canSubmit: _canSubmit,
+                        onSubmit: _submit,
+                        submitLabel: _isEditMode ? '저장' : '추가',
+                        // 편집은 "닫힘 = 저장" 모델이라 이 버튼도 저장 후 닫는다. 라벨이
+                        // "취소" 면 정반대로 읽혀서 "닫기" 로 둔다 (UX 감사 B2).
+                        dismissLabel: _isEditMode ? '닫기' : '취소',
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -3098,7 +3195,11 @@ class AddTodoSubmission {
     this.recurrenceEndAt,
     this.children = const [],
     this.fromAi = false,
+    this.attachments = const [],
   });
+
+  /// 참고 사진 키 (이미 [AttachmentStore] 에 저장된 것).
+  final List<String> attachments;
 
   final String title;
   final Category category;

@@ -171,6 +171,7 @@ class AddTodoController {
       timeAnchor: s.timeAnchor,
       parentId: s.parentId,
       sortOrder: sortOrder,
+      attachments: s.attachments,
     );
     if (isRecurring) {
       // 마스터: seriesId=자기 id, 규칙/종료일 보유, isSeriesMaster=true.

@@ -10,6 +10,7 @@ import '../data/remote/supabase_realtime_sync.dart';
 import '../domain/category.dart';
 import '../domain/group.dart';
 import '../domain/todo.dart';
+import '../features/attachments/attachment_providers.dart';
 import '../features/add_todo/add_todo_controller.dart';
 import '../features/add_todo/add_todo_default_category.dart';
 import '../features/auth/auth_providers.dart';
@@ -455,6 +456,9 @@ class _AppShellState extends ConsumerState<AppShell> {
 
     // Supabase realtime sync — 인증된 user 가 있을 때만 활성. lifecycle 은 provider 가 관리.
     ref.watch(supabaseRealtimeSyncProvider);
+
+    // 참고 사진 — 로그인되면 밀린 업로드·원격 삭제를 처리 (오프라인 중 붙인 사진).
+    ref.watch(attachmentFlushProvider);
 
     // user 가 다른 계정으로 바뀌면 옛 todos/outbox 자동 정리 (side-effect listener).
     ref.watch(userChangeCleanupProvider);

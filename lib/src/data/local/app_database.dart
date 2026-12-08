@@ -62,6 +62,8 @@ class Todos extends Table {
   // date-repeat (v7) — true=규칙 보유 숨김 마스터(목록 제외, 캘린더 RRULE 소유).
   BoolColumn get isSeriesMaster =>
       boolean().withDefault(const Constant(false))();
+  // v12 — 참고 사진 키 목록. JSON 배열 문자열 (예: '["a.jpg","b.jpg"]'). null = 없음.
+  TextColumn get attachments => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -178,7 +180,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.memory() : super(NativeDatabase.memory());
 
   @override
-  int get schemaVersion => 11;
+  int get schemaVersion => 12;
 
   /// `storeDateTimeAsText: true` — DateTime 을 ISO 8601 text 로 저장.
   /// 기본 (unix int) 은 fetch 시 항상 local time 으로 변환되어 UTC↔local 구분을 잃는다.
@@ -206,6 +208,7 @@ class AppDatabase extends _$AppDatabase {
   /// - v11: todos.calendar_provider / calendar_ops.provider 컬럼 추가
   ///   (Microsoft 365 연동 병존 — 어느 서비스의 이벤트인지 구분). 둘 다 nullable 이라
   ///   기존 row 는 null = 구글로 읽힌다. PRAGMA 가드로 idempotent.
+  /// - v12: todos.attachments 컬럼 추가 (참고 사진 키 JSON 배열). PRAGMA 가드로 idempotent.
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
@@ -347,6 +350,13 @@ class AppDatabase extends _$AppDatabase {
         if (opsInfo.isNotEmpty &&
             !opsInfo.any((r) => r.data['name'] == 'provider')) {
           await m.addColumn(calendarOps, calendarOps.provider);
+        }
+      }
+      // 11 → 12: todos.attachments (참고 사진). nullable 이라 기존 row 는 null = 사진 없음.
+      if (from < 12) {
+        final info = await customSelect("PRAGMA table_info('todos')").get();
+        if (!info.any((r) => r.data['name'] == 'attachments')) {
+          await m.addColumn(todos, todos.attachments);
         }
       }
     },

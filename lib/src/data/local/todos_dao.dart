@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import '../../domain/category.dart';
@@ -170,6 +172,7 @@ class TodosDao extends DatabaseAccessor<AppDatabase> with _$TodosDaoMixin {
       recurrenceRule: row.recurrenceRule,
       recurrenceEndAt: row.recurrenceEndAt,
       isSeriesMaster: row.isSeriesMaster,
+      attachments: decodeAttachments(row.attachments),
     );
   }
 
@@ -242,6 +245,21 @@ class TodosDao extends DatabaseAccessor<AppDatabase> with _$TodosDaoMixin {
       recurrenceRule: Value(t.recurrenceRule),
       recurrenceEndAt: Value(t.recurrenceEndAt),
       isSeriesMaster: Value(t.isSeriesMaster),
+      attachments: Value(encodeAttachments(t.attachments)),
     );
   }
+}
+
+/// 사진 키 목록 → 로컬 컬럼 문자열. 빈 목록은 null (옛 row 와 같은 "없음").
+String? encodeAttachments(List<String> keys) =>
+    keys.isEmpty ? null : jsonEncode(keys);
+
+/// 로컬 컬럼 문자열 → 사진 키 목록. null·깨진 값은 빈 목록으로 안전 폴백.
+List<String> decodeAttachments(String? raw) {
+  if (raw == null || raw.isEmpty) return const [];
+  try {
+    final v = jsonDecode(raw);
+    if (v is List) return v.whereType<String>().toList(growable: false);
+  } catch (_) {}
+  return const [];
 }

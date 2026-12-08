@@ -9,5 +9,8 @@
 	<!-- googleapis_auth 데스크톱 OAuth 플로우의 localhost 리다이렉트 수신 서버용 -->
 	<key>com.apple.security.network.server</key>
 	<true/>
+	<!-- 참고 사진: 파일 선택 창으로 고른 이미지 읽기 -->
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
 </dict>
 </plist>

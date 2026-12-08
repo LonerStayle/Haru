@@ -21,6 +21,9 @@ import '../../ui/widgets/undo_snackbar.dart';
 import '../add_todo/add_todo_controller.dart';
 import '../add_todo/add_todo_sheet.dart';
 import '../ai/ai_providers.dart';
+import '../attachments/attachment_picker.dart';
+import '../attachments/attachment_providers.dart';
+import '../attachments/attachment_strip.dart';
 import '../ai/checklist/ai_checklist.dart';
 import '../ai/next_step/ai_next_step.dart';
 import '../ai/widgets/ai_inline_error.dart';
@@ -260,6 +263,40 @@ class _TodoDetailViewState extends ConsumerState<TodoDetailView> {
 
   bool _aiChecklistBusy = false;
   bool _aiChecklistFailed = false;
+  bool _attachmentBusy = false;
+
+  /// 사진 추가 — 저장소에 넣은 뒤 **지금 저장된 행**에 덧붙인다 (처리 중에 다른
+  /// 편집이 있었어도 덮어쓰지 않게). 설명 편집과 같은 내용 편집 경로(update).
+  Future<void> _addAttachments(Todo live, List<Uint8List> images) async {
+    if (_attachmentBusy) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() => _attachmentBusy = true);
+    final keys = await storeAttachments(ref, messenger, images);
+    if (mounted) setState(() => _attachmentBusy = false);
+    if (keys.isEmpty) return;
+    final current = await ref.read(todoRepositoryProvider).getById(live.id);
+    if (current == null) {
+      await ref.read(attachmentStoreProvider).remove(keys);
+      return;
+    }
+    await ref
+        .read(todoActionsProvider)
+        .update(
+          current.copyWith(attachments: [...current.attachments, ...keys]),
+        );
+  }
+
+  /// 사진 빼기 — 행에서 먼저 빼고 저장한 뒤 파일을 지운다.
+  Future<void> _removeAttachment(Todo live, String key) async {
+    final current = await ref.read(todoRepositoryProvider).getById(live.id);
+    if (current == null) return;
+    await ref
+        .read(todoActionsProvider)
+        .update(
+          current.copyWith(attachments: [...current.attachments]..remove(key)),
+        );
+    await ref.read(attachmentStoreProvider).remove([key]);
+  }
 
   /// T1 — 문장 설명을 `- [ ]` 목록으로. 설명만 바꾸고 순서는 그대로, 되돌리기 지원.
   Future<void> _aiChecklist(Todo live) async {
@@ -431,37 +468,52 @@ class _TodoDetailViewState extends ConsumerState<TodoDetailView> {
         AppTokens.space8,
       ),
       sliver: SliverToBoxAdapter(
-        child: _ParentCard(
-          todo: live,
-          allTodos: allTodos,
-          groups: groups,
-          // 지워진 항목(스냅샷만 남음)에 쓰면 되살아난다 — 전부 막는다.
-          onToggle: gone ? null : () => toggleWithUndo(context, actions, live),
-          onToggleInProgress: gone
-              ? null
-              : () => actions.toggleInProgress(live),
-          onRename: gone
-              ? null
-              : (title) => actions.update(live.copyWith(title: title)),
-          onDescribe: gone
-              ? null
-              : (text) => actions.update(
-                  live.copyWith(description: text.isEmpty ? null : text),
-                ),
-          onEdit: gone ? null : () => openTodoEdit(context, ref, live),
-          onMove: gone
-              ? null
-              : () => showMoveTodoSheet(context, ref, item: live),
-          descriptionAction:
-              !gone &&
-                  ref.watch(aiReadinessProvider).isReady &&
-                  AiChecklistService.applies(live)
-              ? _AiChecklistAction(
-                  busy: _aiChecklistBusy,
-                  failed: _aiChecklistFailed,
-                  onPressed: () => _aiChecklist(live),
-                )
-              : null,
+        // 데스크탑 — 이미지 파일을 카드 위로 끌어놓으면 사진으로 붙는다.
+        child: AttachmentDropZone(
+          onImages: (images) async {
+            if (!gone) await _addAttachments(live, images);
+          },
+          child: _ParentCard(
+            todo: live,
+            allTodos: allTodos,
+            groups: groups,
+            // 지워진 항목(스냅샷만 남음)에 쓰면 되살아난다 — 전부 막는다.
+            onToggle: gone
+                ? null
+                : () => toggleWithUndo(context, actions, live),
+            onToggleInProgress: gone
+                ? null
+                : () => actions.toggleInProgress(live),
+            onRename: gone
+                ? null
+                : (title) => actions.update(live.copyWith(title: title)),
+            onDescribe: gone
+                ? null
+                : (text) => actions.update(
+                    live.copyWith(description: text.isEmpty ? null : text),
+                  ),
+            onEdit: gone ? null : () => openTodoEdit(context, ref, live),
+            attachmentBusy: _attachmentBusy,
+            onAddImages: gone
+                ? null
+                : (images) => _addAttachments(live, images),
+            onRemoveAttachment: gone
+                ? null
+                : (key) => _removeAttachment(live, key),
+            onMove: gone
+                ? null
+                : () => showMoveTodoSheet(context, ref, item: live),
+            descriptionAction:
+                !gone &&
+                    ref.watch(aiReadinessProvider).isReady &&
+                    AiChecklistService.applies(live)
+                ? _AiChecklistAction(
+                    busy: _aiChecklistBusy,
+                    failed: _aiChecklistFailed,
+                    onPressed: () => _aiChecklist(live),
+                  )
+                : null,
+          ),
         ),
       ),
     );
@@ -651,7 +703,15 @@ class _ParentCard extends StatelessWidget {
     required this.onEdit,
     required this.onMove,
     this.descriptionAction,
+    this.onAddImages,
+    this.onRemoveAttachment,
+    this.attachmentBusy = false,
   });
+
+  /// 참고 사진 추가·빼기. null 이면 읽기 전용(지워진 항목).
+  final Future<void> Function(List<Uint8List> images)? onAddImages;
+  final void Function(String key)? onRemoveAttachment;
+  final bool attachmentBusy;
 
   final Todo todo;
   final List<Todo> allTodos;
@@ -776,6 +836,21 @@ class _ParentCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(left: 48, top: AppTokens.space4),
                 child: descriptionAction,
+              ),
+            if (todo.attachments.isNotEmpty || onAddImages != null)
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: 48,
+                  top: AppTokens.space8,
+                  bottom: AppTokens.space4,
+                ),
+                child: AttachmentStrip(
+                  key: ValueKey('detail-attachments-${todo.id}'),
+                  keys: todo.attachments,
+                  busy: attachmentBusy,
+                  onAddImages: onAddImages,
+                  onRemove: onRemoveAttachment,
+                ),
               ),
             const SizedBox(height: AppTokens.space8),
             Padding(
