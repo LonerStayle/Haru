@@ -31,7 +31,7 @@ class AttachmentStore {
   static const bucket = 'todo-attachments';
 
   /// 긴 변 최대 픽셀. 참고용 사진이라 이 이상은 용량만 키운다.
-  static const maxSide = 2048;
+  static const maxSide = 1600;
 
   final Future<Directory> Function() _rootDir;
   final SupabaseClient? Function() _client;

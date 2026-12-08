@@ -45,10 +45,10 @@ void main() {
   File inDir(String dir, String name) => File(p.join(root.path, dir, name));
 
   group('normalizeImage', () {
-    test('긴 변이 2048 을 넘으면 비율 유지로 줄이고 JPEG 로 바꾼다', () {
+    test('긴 변이 maxSide 를 넘으면 비율 유지로 줄이고 JPEG 로 바꾼다', () {
       final out = img.decodeJpg(normalizeImage(png(4096, 1024)))!;
       expect(out.width, AttachmentStore.maxSide);
-      expect(out.height, 512);
+      expect(out.height, 400);
     });
 
     test('작은 이미지는 크기를 그대로 둔다', () {
