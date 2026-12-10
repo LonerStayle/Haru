@@ -36,6 +36,11 @@ _Todo _$TodoFromJson(Map<String, dynamic> json) => _Todo(
       ? null
       : DateTime.parse(json['recurrenceEndAt'] as String),
   isSeriesMaster: json['isSeriesMaster'] as bool? ?? false,
+  attachments:
+      (json['attachments'] as List<dynamic>?)
+          ?.map((e) => e as String)
+          .toList() ??
+      const <String>[],
 );
 
 Map<String, dynamic> _$TodoToJson(_Todo instance) => <String, dynamic>{
@@ -62,6 +67,7 @@ Map<String, dynamic> _$TodoToJson(_Todo instance) => <String, dynamic>{
   'recurrenceRule': instance.recurrenceRule,
   'recurrenceEndAt': instance.recurrenceEndAt?.toIso8601String(),
   'isSeriesMaster': instance.isSeriesMaster,
+  'attachments': instance.attachments,
 };
 
 const _$TodoTypeEnumMap = {TodoType.task: 'task', TodoType.note: 'note'};

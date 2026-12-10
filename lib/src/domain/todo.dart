@@ -127,6 +127,13 @@ abstract class Todo with _$Todo {
     DateTime? recurrenceEndAt,
     // [isSeriesMaster] — true = 규칙 보유 숨김 템플릿(모든 목록에서 제외, 캘린더 RRULE 소유).
     @Default(false) bool isSeriesMaster,
+    // ── 참고 사진 (attachments) ─────────────────────────────────────────────
+    // [attachments] — 첨부 사진 키 목록 (표시 순서 그대로). 키는 '<uuid>.jpg' 형태로
+    //   사용자와 무관하며, 실제 파일은 Supabase Storage `todo-attachments/<uid>/<키>`
+    //   와 로컬 캐시(앱 지원 폴더/attachments/<키>)에 있다. [AttachmentStore] 참고.
+    // ⚠️ RISK(breaking): Supabase `todos.attachments` 컬럼과 1:1 대응.
+    //   `supabase/schema.sql` 의 ALTER 없이 배포하면 PGRST204 로 todos 동기화가 멈춘다.
+    @Default(<String>[]) List<String> attachments,
   }) = _Todo;
 
   factory Todo.fromJson(Map<String, dynamic> json) => _$TodoFromJson(json);
@@ -149,6 +156,7 @@ abstract class Todo with _$Todo {
     String? recurrenceRule,
     DateTime? recurrenceEndAt,
     bool isSeriesMaster = false,
+    List<String> attachments = const [],
     String? calendarId,
     String calendarOrigin = 'app',
     String? calendarProvider,
@@ -178,6 +186,7 @@ abstract class Todo with _$Todo {
       recurrenceRule: recurrenceRule,
       recurrenceEndAt: recurrenceEndAt,
       isSeriesMaster: isSeriesMaster,
+      attachments: attachments,
     );
   }
 

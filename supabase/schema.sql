@@ -218,6 +218,36 @@ alter table solo_todo.todos add column if not exists calendar_origin text not nu
 -- 통째로 멈춘다 (컬럼 추가 후 아래 notify pgrst 까지 반드시 실행).
 alter table solo_todo.todos add column if not exists calendar_provider text;
 
+-- 24) todos.attachments + Storage 버킷 (참고 사진)
+-- attachments: 사진 키 jsonb 배열 (예: ["<uuid>.jpg"]). 실제 파일은 Storage 버킷
+-- `todo-attachments` 의 `<auth.uid()>/<키>` 경로. 버킷은 비공개, 본인 폴더만 접근.
+-- 이 컬럼이 없으면 PGRST204 로 todos 동기화가 통째로 멈춘다 (아래 notify pgrst 필수).
+alter table solo_todo.todos add column if not exists attachments jsonb not null default '[]'::jsonb;
+
+insert into storage.buckets (id, name, public)
+values ('todo-attachments', 'todo-attachments', false)
+on conflict (id) do nothing;
+
+drop policy if exists "todo_attachments_select_own" on storage.objects;
+create policy "todo_attachments_select_own" on storage.objects
+  for select to authenticated
+  using (bucket_id = 'todo-attachments' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+drop policy if exists "todo_attachments_insert_own" on storage.objects;
+create policy "todo_attachments_insert_own" on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'todo-attachments' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+drop policy if exists "todo_attachments_update_own" on storage.objects;
+create policy "todo_attachments_update_own" on storage.objects
+  for update to authenticated
+  using (bucket_id = 'todo-attachments' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+drop policy if exists "todo_attachments_delete_own" on storage.objects;
+create policy "todo_attachments_delete_own" on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'todo-attachments' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
 -- ─────────────────────────────────────────────────────────────────────
 -- v1.1 → v1.2 마이그레이션 (기존 환경 — schema.sql 이미 실행된 프로젝트)
 --

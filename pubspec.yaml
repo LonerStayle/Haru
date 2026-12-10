@@ -60,6 +60,10 @@ dependencies:
   # flutter.dev 공식 유지보수 패키지. 역시 transitive 였던 것을 직접 의존으로 승격.
   url_launcher: ^6.3.1
   package_info_plus: ^10.2.1
+  image_picker: ^1.2.4
+  desktop_drop: ^0.8.4
+  pasteboard: ^0.6.2
+  image: ^4.13.1
 
 dev_dependencies:
   flutter_test:

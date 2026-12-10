@@ -262,6 +262,17 @@ class $TodosTable extends Todos with TableInfo<$TodosTable, TodoRow> {
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _attachmentsMeta = const VerificationMeta(
+    'attachments',
+  );
+  @override
+  late final GeneratedColumn<String> attachments = GeneratedColumn<String>(
+    'attachments',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -287,6 +298,7 @@ class $TodosTable extends Todos with TableInfo<$TodosTable, TodoRow> {
     recurrenceRule,
     recurrenceEndAt,
     isSeriesMaster,
+    attachments,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -466,6 +478,15 @@ class $TodosTable extends Todos with TableInfo<$TodosTable, TodoRow> {
         ),
       );
     }
+    if (data.containsKey('attachments')) {
+      context.handle(
+        _attachmentsMeta,
+        attachments.isAcceptableOrUnknown(
+          data['attachments']!,
+          _attachmentsMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -567,6 +588,10 @@ class $TodosTable extends Todos with TableInfo<$TodosTable, TodoRow> {
         DriftSqlType.bool,
         data['${effectivePrefix}is_series_master'],
       )!,
+      attachments: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachments'],
+      ),
     );
   }
 
@@ -600,6 +625,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
   final String? recurrenceRule;
   final DateTime? recurrenceEndAt;
   final bool isSeriesMaster;
+  final String? attachments;
   const TodoRow({
     required this.id,
     required this.title,
@@ -624,6 +650,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
     this.recurrenceRule,
     this.recurrenceEndAt,
     required this.isSeriesMaster,
+    this.attachments,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -675,6 +702,9 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
       map['recurrence_end_at'] = Variable<DateTime>(recurrenceEndAt);
     }
     map['is_series_master'] = Variable<bool>(isSeriesMaster);
+    if (!nullToAbsent || attachments != null) {
+      map['attachments'] = Variable<String>(attachments);
+    }
     return map;
   }
 
@@ -727,6 +757,9 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
           ? const Value.absent()
           : Value(recurrenceEndAt),
       isSeriesMaster: Value(isSeriesMaster),
+      attachments: attachments == null && nullToAbsent
+          ? const Value.absent()
+          : Value(attachments),
     );
   }
 
@@ -759,6 +792,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
       recurrenceRule: serializer.fromJson<String?>(json['recurrenceRule']),
       recurrenceEndAt: serializer.fromJson<DateTime?>(json['recurrenceEndAt']),
       isSeriesMaster: serializer.fromJson<bool>(json['isSeriesMaster']),
+      attachments: serializer.fromJson<String?>(json['attachments']),
     );
   }
   @override
@@ -788,6 +822,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
       'recurrenceRule': serializer.toJson<String?>(recurrenceRule),
       'recurrenceEndAt': serializer.toJson<DateTime?>(recurrenceEndAt),
       'isSeriesMaster': serializer.toJson<bool>(isSeriesMaster),
+      'attachments': serializer.toJson<String?>(attachments),
     };
   }
 
@@ -815,6 +850,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
     Value<String?> recurrenceRule = const Value.absent(),
     Value<DateTime?> recurrenceEndAt = const Value.absent(),
     bool? isSeriesMaster,
+    Value<String?> attachments = const Value.absent(),
   }) => TodoRow(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -847,6 +883,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
         ? recurrenceEndAt.value
         : this.recurrenceEndAt,
     isSeriesMaster: isSeriesMaster ?? this.isSeriesMaster,
+    attachments: attachments.present ? attachments.value : this.attachments,
   );
   TodoRow copyWithCompanion(TodosCompanion data) {
     return TodoRow(
@@ -891,6 +928,9 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
       isSeriesMaster: data.isSeriesMaster.present
           ? data.isSeriesMaster.value
           : this.isSeriesMaster,
+      attachments: data.attachments.present
+          ? data.attachments.value
+          : this.attachments,
     );
   }
 
@@ -919,7 +959,8 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
           ..write('seriesId: $seriesId, ')
           ..write('recurrenceRule: $recurrenceRule, ')
           ..write('recurrenceEndAt: $recurrenceEndAt, ')
-          ..write('isSeriesMaster: $isSeriesMaster')
+          ..write('isSeriesMaster: $isSeriesMaster, ')
+          ..write('attachments: $attachments')
           ..write(')'))
         .toString();
   }
@@ -949,6 +990,7 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
     recurrenceRule,
     recurrenceEndAt,
     isSeriesMaster,
+    attachments,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -976,7 +1018,8 @@ class TodoRow extends DataClass implements Insertable<TodoRow> {
           other.seriesId == this.seriesId &&
           other.recurrenceRule == this.recurrenceRule &&
           other.recurrenceEndAt == this.recurrenceEndAt &&
-          other.isSeriesMaster == this.isSeriesMaster);
+          other.isSeriesMaster == this.isSeriesMaster &&
+          other.attachments == this.attachments);
 }
 
 class TodosCompanion extends UpdateCompanion<TodoRow> {
@@ -1003,6 +1046,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
   final Value<String?> recurrenceRule;
   final Value<DateTime?> recurrenceEndAt;
   final Value<bool> isSeriesMaster;
+  final Value<String?> attachments;
   final Value<int> rowid;
   const TodosCompanion({
     this.id = const Value.absent(),
@@ -1028,6 +1072,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
     this.recurrenceRule = const Value.absent(),
     this.recurrenceEndAt = const Value.absent(),
     this.isSeriesMaster = const Value.absent(),
+    this.attachments = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   TodosCompanion.insert({
@@ -1054,6 +1099,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
     this.recurrenceRule = const Value.absent(),
     this.recurrenceEndAt = const Value.absent(),
     this.isSeriesMaster = const Value.absent(),
+    this.attachments = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        title = Value(title),
@@ -1084,6 +1130,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
     Expression<String>? recurrenceRule,
     Expression<DateTime>? recurrenceEndAt,
     Expression<bool>? isSeriesMaster,
+    Expression<String>? attachments,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1110,6 +1157,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
       if (recurrenceRule != null) 'recurrence_rule': recurrenceRule,
       if (recurrenceEndAt != null) 'recurrence_end_at': recurrenceEndAt,
       if (isSeriesMaster != null) 'is_series_master': isSeriesMaster,
+      if (attachments != null) 'attachments': attachments,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1138,6 +1186,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
     Value<String?>? recurrenceRule,
     Value<DateTime?>? recurrenceEndAt,
     Value<bool>? isSeriesMaster,
+    Value<String?>? attachments,
     Value<int>? rowid,
   }) {
     return TodosCompanion(
@@ -1164,6 +1213,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
       recurrenceRule: recurrenceRule ?? this.recurrenceRule,
       recurrenceEndAt: recurrenceEndAt ?? this.recurrenceEndAt,
       isSeriesMaster: isSeriesMaster ?? this.isSeriesMaster,
+      attachments: attachments ?? this.attachments,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1240,6 +1290,9 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
     if (isSeriesMaster.present) {
       map['is_series_master'] = Variable<bool>(isSeriesMaster.value);
     }
+    if (attachments.present) {
+      map['attachments'] = Variable<String>(attachments.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1272,6 +1325,7 @@ class TodosCompanion extends UpdateCompanion<TodoRow> {
           ..write('recurrenceRule: $recurrenceRule, ')
           ..write('recurrenceEndAt: $recurrenceEndAt, ')
           ..write('isSeriesMaster: $isSeriesMaster, ')
+          ..write('attachments: $attachments, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -3378,6 +3432,7 @@ typedef $$TodosTableCreateCompanionBuilder =
       Value<String?> recurrenceRule,
       Value<DateTime?> recurrenceEndAt,
       Value<bool> isSeriesMaster,
+      Value<String?> attachments,
       Value<int> rowid,
     });
 typedef $$TodosTableUpdateCompanionBuilder =
@@ -3405,6 +3460,7 @@ typedef $$TodosTableUpdateCompanionBuilder =
       Value<String?> recurrenceRule,
       Value<DateTime?> recurrenceEndAt,
       Value<bool> isSeriesMaster,
+      Value<String?> attachments,
       Value<int> rowid,
     });
 
@@ -3528,6 +3584,11 @@ class $$TodosTableFilterComposer extends Composer<_$AppDatabase, $TodosTable> {
 
   ColumnFilters<bool> get isSeriesMaster => $composableBuilder(
     column: $table.isSeriesMaster,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get attachments => $composableBuilder(
+    column: $table.attachments,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -3655,6 +3716,11 @@ class $$TodosTableOrderingComposer
     column: $table.isSeriesMaster,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get attachments => $composableBuilder(
+    column: $table.attachments,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$TodosTableAnnotationComposer
@@ -3752,6 +3818,11 @@ class $$TodosTableAnnotationComposer
     column: $table.isSeriesMaster,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get attachments => $composableBuilder(
+    column: $table.attachments,
+    builder: (column) => column,
+  );
 }
 
 class $$TodosTableTableManager
@@ -3805,6 +3876,7 @@ class $$TodosTableTableManager
                 Value<String?> recurrenceRule = const Value.absent(),
                 Value<DateTime?> recurrenceEndAt = const Value.absent(),
                 Value<bool> isSeriesMaster = const Value.absent(),
+                Value<String?> attachments = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TodosCompanion(
                 id: id,
@@ -3830,6 +3902,7 @@ class $$TodosTableTableManager
                 recurrenceRule: recurrenceRule,
                 recurrenceEndAt: recurrenceEndAt,
                 isSeriesMaster: isSeriesMaster,
+                attachments: attachments,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -3857,6 +3930,7 @@ class $$TodosTableTableManager
                 Value<String?> recurrenceRule = const Value.absent(),
                 Value<DateTime?> recurrenceEndAt = const Value.absent(),
                 Value<bool> isSeriesMaster = const Value.absent(),
+                Value<String?> attachments = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TodosCompanion.insert(
                 id: id,
@@ -3882,6 +3956,7 @@ class $$TodosTableTableManager
                 recurrenceRule: recurrenceRule,
                 recurrenceEndAt: recurrenceEndAt,
                 isSeriesMaster: isSeriesMaster,
+                attachments: attachments,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

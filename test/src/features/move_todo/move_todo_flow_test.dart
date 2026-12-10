@@ -183,6 +183,9 @@ void main() {
       await tester.pump();
     }
     await openSheetMore(tester);
+    // 더보기에 사진 칸이 생겨 이동 버튼이 화면 아래로 밀릴 수 있다 — 스크롤해서 누른다.
+    await tester.ensureVisible(find.byKey(const ValueKey('edit-move')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edit-move')));
     await tester.pumpAndSettle();
   }
@@ -254,6 +257,9 @@ void main() {
     await tester.tap(find.text('편집'));
     await tester.pumpAndSettle();
     await openSheetMore(tester);
+    // 더보기에 사진 칸이 생겨 이동 버튼이 화면 아래로 밀릴 수 있다 — 스크롤해서 누른다.
+    await tester.ensureVisible(find.byKey(const ValueKey('edit-move')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edit-move')));
     await tester.pumpAndSettle();
 
