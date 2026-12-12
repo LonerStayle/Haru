@@ -23,7 +23,7 @@ import '../ai/paste/ai_paste_organizer.dart';
 import '../attachments/attachment_picker.dart';
 import '../attachments/attachment_providers.dart';
 import '../attachments/attachment_strip.dart';
-import '../calendar/calendar_providers.dart';
+import '../calendar/calendar_event.dart';
 import '../calendar/calendar_settings.dart';
 import '../category/categories_controller.dart';
 import '../category/groups_controller.dart';
@@ -42,6 +42,8 @@ class AddTodoSheet extends ConsumerStatefulWidget {
     this.initialCategory = Category.daily,
     required this.onSubmit,
     this.onUpdate,
+    this.onEdit,
+    this.pendingDestination,
     this.onStatusChanged,
     this.initialTodo,
     this.prefillFrom,
@@ -87,6 +89,13 @@ class AddTodoSheet extends ConsumerStatefulWidget {
   /// v1.2 — edit 모드 콜백. [initialTodo] 가 non-null 일 때 _submit 이 update 분기로
   /// 호출. 호출자는 todoActionsProvider.update 또는 동등 mutation 수행.
   final FutureOr<void> Function(Todo updated)? onUpdate;
+  final CalendarProvider? pendingDestination;
+  final FutureOr<void> Function(
+    Todo updated,
+    bool? register,
+    CalendarProvider? destination,
+  )?
+  onEdit;
 
   /// 3-상태(□/△/◯) 칩 탭 전용 저장 콜백 — **[onUpdate] 와 반드시 구분**한다.
   ///
@@ -139,8 +148,15 @@ class AddTodoSheet extends ConsumerStatefulWidget {
     Category initialCategory = Category.daily,
     required void Function(AddTodoSubmission) onSubmit,
     FutureOr<void> Function(Todo updated)? onUpdate,
+    FutureOr<void> Function(
+      Todo updated,
+      bool? register,
+      CalendarProvider? destination,
+    )?
+    onEdit,
     void Function(Todo updated)? onStatusChanged,
     Todo? initialTodo,
+    CalendarProvider? pendingDestination,
     Todo? prefillFrom,
     String? parentId,
     void Function(Todo item)? onRequestMove,
@@ -167,6 +183,8 @@ class AddTodoSheet extends ConsumerStatefulWidget {
           initialCategory: initialCategory,
           onSubmit: onSubmit,
           onUpdate: onUpdate,
+          onEdit: onEdit,
+          pendingDestination: pendingDestination,
           onStatusChanged: onStatusChanged,
           initialTodo: initialTodo,
           prefillFrom: prefillFrom,
@@ -210,6 +228,24 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
   /// false = 시간이 의미 있는 todo (`_dueAt` 의 시각 그대로).
   bool _allDay = true;
   bool _addToCalendar = false;
+  CalendarProvider? _destination;
+  bool _registrationChanged = false;
+
+  CalendarProvider? _registration(DateTime? due) {
+    if (!_addToCalendar || _type != TodoType.task) return null;
+    final settings = ref.read(calendarSettingsProvider);
+    final target = settings.creationTarget(preferred: _destination)?.provider;
+    if (target == CalendarProvider.googleTasks) {
+      // A previous Calendar toggle must never opt undated items into Tasks.
+      if (_destination == null &&
+          (due == null || settings.defaultProvider != target)) {
+        return null;
+      }
+      if (_recurrenceFreq != null && due != null) return null;
+      return target;
+    }
+    return due == null ? null : target;
+  }
 
   /// fast-tasks — 날짜 입력 모드. 단일 3 모드(하루종일/시작/마감) + 기간.
   _DateInputMode _dateMode = _DateInputMode.allDay;
@@ -330,9 +366,10 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
     // 캘린더 토글의 초기값 — 편집 모드는 이미 등록돼 있으면 켠 채로 열고,
     // 새 항목은 마지막 선택([CalendarSettings.defaultAddToCalendar])을 이어간다.
     // 시트를 열 때마다 매번 꺼져 있으면 등록하려던 걸 자주 놓친다.
-    _addToCalendar =
-        widget.initialTodo?.calendarEventId != null ||
-        ref.read(calendarSettingsProvider).defaultAddToCalendar;
+    _destination = widget.pendingDestination;
+    _addToCalendar = widget.initialTodo != null
+        ? widget.initialTodo!.calendarEventId != null || _destination != null
+        : ref.read(calendarSettingsProvider).defaultAddToCalendar;
   }
 
   /// edit 모드 — initialTodo 의 날짜·기간 필드로 모드/상태 복원.
@@ -424,6 +461,11 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
   // ── date-repeat — 반복 규칙 핸들러 ─────────────────────────────────────────
   void _setRecurrenceFreq(RecurrenceFreq? freq) {
     setState(() {
+      if (freq != null &&
+          _registration(_dueAt) == CalendarProvider.googleTasks) {
+        _destination = null;
+        _addToCalendar = false;
+      }
       _recurrenceFreq = freq;
       if (freq == null) {
         // 반복 해제 — 부속 상태 초기화.
@@ -516,12 +558,30 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
   /// edit 모드 — 현재 입력값으로 updated Todo 를 만들어 [AddTodoSheet.onUpdate] 에
   /// 전달한다. pop 은 하지 않는다 — 저장 버튼 경로는 [_submit] 이, 배경 탭/드래그/Esc
   /// 등 닫힘 경로는 build 의 PopScope 훅이 각각 책임진다.
+  FutureOr<void> _saveEdit(Todo updated) {
+    final edit = widget.onEdit;
+    if (edit != null) {
+      final destination = _registration(updated.dueAt);
+      return edit(
+        updated,
+        _registrationChanged
+            ? destination != null
+            : widget.pendingDestination == null &&
+                  widget.initialTodo?.dueAt == null &&
+                  updated.dueAt != null
+            ? false
+            : null,
+        destination,
+      );
+    }
+    return widget.onUpdate?.call(updated);
+  }
+
   void _applyEdit() {
     final updated = _editedSnapshot();
     if (updated == null) return;
     // 이번 저장의 등록 의사를 데코레이터에 알린다 — 토글을 켜면 등록, 끄면 등록 안 함.
-    ref.read(calendarIntentProvider)(_addToCalendar);
-    widget.onUpdate?.call(updated);
+    _saveEdit(updated);
     _commitEditAttachments();
   }
 
@@ -607,7 +667,8 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         endAt: date.endAt,
         isAllDay: date.isAllDay,
         timeAnchor: date.timeAnchor,
-        addToCalendar: !isNote && date.dueAt != null && _addToCalendar,
+        addToCalendar: _registration(date.dueAt) != null,
+        destination: _registration(date.dueAt),
         type: _type,
         description: descOrNull,
         parentId: widget.parentId,
@@ -656,7 +717,8 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
           endAt: date.endAt,
           isAllDay: date.isAllDay,
           timeAnchor: date.timeAnchor,
-          addToCalendar: !isNote && date.dueAt != null && _addToCalendar,
+          addToCalendar: _registration(date.dueAt) != null,
+          destination: _registration(date.dueAt),
           type: _type,
           description: descOrNull,
           parentId: widget.parentId,
@@ -797,7 +859,8 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         dueAt: dueAt,
         isAllDay: allDay,
         timeAnchor: anchor,
-        addToCalendar: !isNote && dueAt != null && _addToCalendar,
+        addToCalendar: !child && _registration(dueAt) != null,
+        destination: child ? null : _registration(dueAt),
         type: _type,
         parentId: widget.parentId,
         children: children,
@@ -861,6 +924,7 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
         _endAt = null;
         _allDay = true;
         _dateMode = _DateInputMode.allDay;
+        _registrationChanged = true;
         _addToCalendar = false;
       }
     });
@@ -997,7 +1061,11 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
       _endAt = null;
       _allDay = true;
       _dateMode = _DateInputMode.allDay;
-      _addToCalendar = false;
+      if (_destination != CalendarProvider.googleTasks) {
+        _registrationChanged = true;
+        _addToCalendar = false;
+      }
+      _recurrenceFreq = null;
     });
   }
 
@@ -1163,9 +1231,8 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
     final canSave =
         edited != null && _titleCtrl.text.trim().isNotEmpty && !_rangeInvalid;
     if (canSave) {
-      ref.read(calendarIntentProvider)(_addToCalendar);
       // 무변경이면 update 의 _isUnchanged 가드가 no-op 으로 거른다 (자리 튐 없음).
-      await widget.onUpdate?.call(edited);
+      await _saveEdit(edited);
       _commitEditAttachments();
     }
     if (!mounted) return;
@@ -1193,7 +1260,8 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
     final parts = <String>[
       if (_type == TodoType.task && _descriptionCtrl.text.trim().isNotEmpty)
         '설명',
-      if (_type == TodoType.task && _dueAt != null && _addToCalendar) '캘린더',
+      if (_registration(_dueAt) case final target?)
+        target == CalendarProvider.googleTasks ? 'Google 할 일' : '캘린더',
       if (_type == TodoType.task && _dueAt != null && _recurrenceFreq != null)
         '반복',
       if (_attachments.isNotEmpty) '사진 ${_attachments.length}',
@@ -1205,6 +1273,11 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
   List<Widget> _moreChildren() {
     final isTask = _type == TodoType.task;
     final initial = widget.initialTodo;
+    final settings = ref.watch(calendarSettingsProvider);
+    final target = settings.creationTarget();
+    final tasks = settings.googleTasks.connected;
+    final linkedTask =
+        initial?.calendarProvider == CalendarProvider.googleTasks.wire;
     return [
       if (isTask) ...[
         const SizedBox(height: AppTokens.space12),
@@ -1239,18 +1312,45 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
           ),
         ),
       ],
-      if (isTask && _dueAt != null) ...[
+      if (isTask && (_dueAt != null || tasks || linkedTask)) ...[
         const SizedBox(height: AppTokens.space12),
-        _CalendarToggle(
-          value: _addToCalendar,
-          onChanged: (v) {
-            setState(() => _addToCalendar = v);
-            // 다음에 시트를 열 때 이 선택을 이어간다.
-            ref
-                .read(calendarSettingsProvider.notifier)
-                .update((s) => s.copyWith(defaultAddToCalendar: v));
-          },
-        ),
+        if (initial?.calendarEventId != null)
+          Text(
+            linkedTask
+                ? 'Google 할 일에 연결됨'
+                : '${CalendarProvider.fromWire(initial?.calendarProvider).label} 일정에 연결됨',
+          )
+        else if (initial?.isInRecurringSeries ?? false)
+          const Text('반복 일정은 개별 회차로 등록할 수 없어요.')
+        else if (tasks)
+          _RegistrationChoices(
+            settings: settings,
+            selected: _registration(_dueAt),
+            dated: _dueAt != null,
+            repeating: _recurrenceFreq != null && _dueAt != null,
+            onSelected: (provider) => setState(() {
+              _registrationChanged = true;
+              _destination = provider;
+              _addToCalendar = provider != null;
+            }),
+          )
+        else if (target == null)
+          const Text('캘린더에 등록하려면 설정에서 계정을 연결하세요.')
+        else
+          _CalendarToggle(
+            label: '${target.provider.label}에 일정으로 등록',
+            value: _addToCalendar,
+            onChanged: (v) {
+              setState(() {
+                _registrationChanged = true;
+                _addToCalendar = v;
+              });
+              // 다음에 시트를 열 때 이 선택을 이어간다.
+              ref
+                  .read(calendarSettingsProvider.notifier)
+                  .update((s) => s.copyWith(defaultAddToCalendar: v));
+            },
+          ),
       ],
       // date-repeat — 반복 규칙 (추가 모드 + 날짜 지정 시에만).
       // 편집 모드에서 규칙 수정은 별도 동작이라 노출하지 않는다 (PRD FR-6).
@@ -1523,10 +1623,11 @@ class _AddTodoSheetState extends ConsumerState<AddTodoSheet> {
                         ],
                       ],
                       const SizedBox(height: AppTokens.space8),
-                      Row(
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           _TypeToggle(selected: _type, onSelect: _setType),
-                          const Spacer(),
                           // 더보기에 담을 게 없으면(메모 추가) 토글도 없다.
                           if (moreChildren.isNotEmpty)
                             _MoreToggle(
@@ -2134,11 +2235,13 @@ class _MoreToggle extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (!expanded && summary != null) ...[
-            Text(
-              summary!,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.primary,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              child: Text(
+                summary!,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
             const SizedBox(width: AppTokens.space8),
@@ -2252,8 +2355,83 @@ class _CategoryPickerState extends State<_CategoryPicker> {
   }
 }
 
+class _RegistrationChoices extends StatelessWidget {
+  const _RegistrationChoices({
+    required this.settings,
+    required this.selected,
+    required this.dated,
+    required this.repeating,
+    required this.onSelected,
+  });
+
+  final CalendarSettings settings;
+  final CalendarProvider? selected;
+  final bool dated;
+  final bool repeating;
+  final ValueChanged<CalendarProvider?> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget choice(
+      CalendarProvider? value,
+      String label, {
+      bool enabled = true,
+    }) {
+      return ChoiceChip(
+        key: ValueKey('register-${value?.wire ?? "none"}'),
+        label: Text(label),
+        selected: selected == value,
+        showCheckmark: true,
+        materialTapTargetSize: MaterialTapTargetSize.padded,
+        onSelected: enabled ? (_) => onSelected(value) : null,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _SectionLabel(text: '등록 위치'),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            choice(null, '하루에만'),
+            if (settings.connected)
+              choice(CalendarProvider.google, 'Google 일정', enabled: dated),
+            choice(
+              CalendarProvider.googleTasks,
+              'Google 할 일',
+              enabled:
+                  !repeating && settings.googleTasks.writeCalendarId.isNotEmpty,
+            ),
+            if (settings.microsoft.connected)
+              choice(
+                CalendarProvider.microsoft,
+                'Microsoft 일정',
+                enabled: dated,
+              ),
+          ],
+        ),
+        if (repeating)
+          const Text('반복은 Google 일정으로 등록할 수 있어요.')
+        else if (selected == CalendarProvider.googleTasks)
+          const Text('제목, 메모, 날짜, 완료 상태를 동기화해요. 시각은 하루에만 저장돼요.')
+        else if (!dated)
+          const Text('날짜 없이도 Google 할 일로 등록할 수 있어요.'),
+      ],
+    );
+  }
+}
+
 class _CalendarToggle extends StatelessWidget {
-  const _CalendarToggle({required this.value, required this.onChanged});
+  const _CalendarToggle({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
 
   final bool value;
   final ValueChanged<bool> onChanged;
@@ -2270,12 +2448,7 @@ class _CalendarToggle extends StatelessWidget {
           color: scheme.onSurface.withValues(alpha: 0.78),
         ),
         const SizedBox(width: AppTokens.space12),
-        Expanded(
-          child: Text(
-            'Google Calendar 에 등록',
-            style: theme.textTheme.bodyMedium,
-          ),
-        ),
+        Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
         Switch(value: value, onChanged: onChanged),
       ],
     );
@@ -3186,6 +3359,7 @@ class AddTodoSubmission {
     required this.dueAt,
     this.isAllDay = false,
     required this.addToCalendar,
+    this.destination,
     this.type = TodoType.task,
     this.description,
     this.endAt,
@@ -3227,6 +3401,7 @@ class AddTodoSubmission {
   final bool isAllDay;
 
   final bool addToCalendar;
+  final CalendarProvider? destination;
 
   /// v1.1 — task / note 구분. note 면 dueAt/addToCalendar 는 강제로 무효 처리됨.
   final TodoType type;

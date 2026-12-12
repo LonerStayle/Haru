@@ -7,6 +7,7 @@ import '../../core/ui_prefs.dart';
 import '../../domain/category.dart';
 import '../../domain/group.dart';
 import '../../domain/todo.dart';
+import '../../domain/policies/recurrence_dedup_policy.dart';
 import '../../ui/shell_state.dart';
 import '../../ui/widgets/dismissible_todo_tile.dart';
 import '../../ui/widgets/empty_state.dart';
@@ -74,7 +75,7 @@ class _OutlineScreenState extends ConsumerState<OutlineScreen> {
     final visibleIds = {for (final c in layout.allCategories) c.id};
     // 반복 시리즈 마스터는 규칙 보관용 — 목록에 보이지 않는다(검색·이동 시트와 같은 규칙).
     final pool = [
-      for (final t in allTodos)
+      for (final t in RecurrenceDedupPolicy.forList(allTodos))
         if (visibleIds.contains(t.category.id) && !t.isSeriesMaster) t,
     ];
     // 부모 id → 직속 하위 수 — 행마다 전체를 훑지 않게 한 번만 센다.

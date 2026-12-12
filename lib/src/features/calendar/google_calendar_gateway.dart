@@ -6,6 +6,7 @@ import 'package:googleapis/calendar/v3.dart' as gcal;
 import 'package:http/http.dart' as http;
 
 import '../../domain/recurrence.dart';
+import 'calendar_auth.dart' show SilentCalendarAuth;
 import 'calendar_event.dart';
 import 'calendar_gateway.dart';
 import 'google_auth_service.dart';
@@ -71,7 +72,14 @@ class GoogleCalendarGateway implements CalendarGateway {
   Future<void> updateEvent(String calendarId, String eventId, CalEvent event) =>
       _withApi((api) async {
         try {
-          await api.events.update(toGoogleEvent(event), calendarId, eventId);
+          // Google의 반복 예외(EXDATE 등), 사용자 색, 설명과 알림을 보존한다.
+          final patch = toGoogleEvent(event)..colorId = null;
+          if (event.fromCalendar) {
+            patch
+              ..description = null
+              ..recurrence = null;
+          }
+          await api.events.patch(patch, calendarId, eventId);
         } on gcal.DetailedApiRequestError catch (e) {
           // 사용자가 구글 쪽에서 이미 지운 이벤트 — 갱신을 계속 재시도해봐야 영영 실패한다.
           // 멱등 성공으로 흘려보내고, 링크 해제는 다음 pull 이 tombstone 을 보고 처리한다.
@@ -134,7 +142,10 @@ class GoogleCalendarGateway implements CalendarGateway {
   /// client 가 null (동의 거부/세션 없음) 이면 재인증 필요로 알린다 — 조용한 no-op 은
   /// 호출자가 "성공했는데 아무 일도 없었다" 로 오해하게 만든다.
   Future<T> _withApi<T>(Future<T> Function(gcal.CalendarApi api) body) async {
-    final client = await _auth.authedClient();
+    final auth = _auth;
+    final client = auth is SilentCalendarAuth
+        ? await (auth as SilentCalendarAuth).silentClient()
+        : await auth.authedClient();
     if (client == null) {
       throw CalendarGatewayException.authRequired('Google 계정 동의가 없습니다.');
     }
@@ -234,6 +245,8 @@ CalEventTime? _fromGoogleTime(gcal.EventDateTime? time) {
 CalRecurrence? _fromGoogleRecurrence(List<String>? recurrence) {
   final rrules = recurrence?.where((r) => r.toUpperCase().startsWith('RRULE'));
   if (rrules == null || rrules.isEmpty) return null;
+  // An RRULE with exceptions cannot be generated faithfully by Haru.
+  if (recurrence!.length != 1) return const CalRecurrence();
   final parsed = RecurrenceRule.tryFromRRule(rrules.first);
   if (parsed == null) return const CalRecurrence();
   return CalRecurrence(rule: parsed.rule, until: parsed.until);

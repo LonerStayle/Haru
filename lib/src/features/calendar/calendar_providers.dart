@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show TableUpdateQuery, UpdateKind;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/calendar_aware_todo_repository.dart';
@@ -14,6 +15,7 @@ import 'calendar_settings_screen.dart';
 import 'calendar_sync_coordinator.dart';
 import 'calendar_sync_scheduler.dart';
 import 'calendar_sync_service.dart';
+import 'google_inbox.dart';
 
 /// 동기화 서비스가 쓰는 **캘린더 데코레이터 없는** 저장소.
 ///
@@ -43,8 +45,12 @@ final calendarSyncServiceFor =
       if (gateway == null) return null;
       return CalendarSyncService(
         gateway: gateway,
+        inbox: provider != CalendarProvider.microsoft
+            ? ref.watch(googleInboxProvider)
+            : null,
         ops: ref.watch(appDatabaseProvider).calendarOpsDao,
         repo: ref.watch(calendarSyncRepositoryProvider),
+        now: ref.watch(nowProvider),
       );
     });
 
@@ -64,11 +70,17 @@ final calendarSyncCoordinatorFor =
       return CalendarSyncCoordinator(
         service: service,
         preference: ref.watch(calendarSettingsPreferenceProvider),
-        readSettings: () => ref.read(calendarSettingsProvider),
-        writeSettings: (s) =>
-            ref.read(calendarSettingsProvider.notifier).update((_) => s),
-        activeCategories: () =>
-            ref.read(activeCategoriesProvider).asData?.value ?? const [],
+        readSettings: () => ref.mounted
+            ? ref.read(calendarSettingsProvider)
+            : const CalendarSettings(),
+        writeSettings: (s) {
+          if (ref.mounted) {
+            ref.read(calendarSettingsProvider.notifier).update((_) => s);
+          }
+        },
+        activeCategories: () => ref.mounted
+            ? ref.read(activeCategoriesProvider).asData?.value ?? const []
+            : const [],
       );
     });
 
@@ -88,7 +100,26 @@ final calendarSyncSchedulerProvider = Provider<CalendarSyncScheduler?>((ref) {
   if (coordinators.isEmpty) return null;
   final scheduler = CalendarSyncScheduler(
     coordinators: coordinators,
-    autoSyncEnabled: () => ref.read(calendarSettingsProvider).autoSync,
+    autoSyncEnabled: () =>
+        ref.mounted && ref.read(calendarSettingsProvider).autoSync,
+  );
+  // 같은 건수로 전송 대상을 교체해도, 화면이 비활성화돼도 큐에 들어온
+  // 작업마다 전송을 예약한다. 트랜잭션이 커밋된 뒤에만 알림이 온다.
+  final db = ref.watch(appDatabaseProvider);
+  final enqueued = db
+      .tableUpdates(
+        TableUpdateQuery.onTable(
+          db.calendarOps,
+          limitUpdateKind: UpdateKind.insert,
+        ),
+      )
+      .listen((_) => scheduler.schedulePush());
+  ref.onDispose(enqueued.cancel);
+  ref.listen(
+    calendarSettingsProvider.select((s) => s.anyConnected && s.autoSync),
+    (_, enabled) {
+      if (enabled) scheduler.schedulePush();
+    },
   );
   ref.onDispose(scheduler.dispose);
   return scheduler;
@@ -96,11 +127,9 @@ final calendarSyncSchedulerProvider = Provider<CalendarSyncScheduler?>((ref) {
 
 /// "이번 저장은 캘린더에 등록할지" 를 데코레이터에 알린다.
 ///
-/// 편집 시트의 토글이 저장 직전에 호출한다. 설정 기본값만으로는 "이 항목만
-/// 올리지 않기" 를 표현할 수 없어서 필요하다. 연동이 꺼져 있으면 아무 일도 하지
-/// 않는다 — 호출자가 연동 여부를 신경 쓰지 않아도 되게.
+/// 일괄 정리와 하위 항목 생성 등 기존 한 번짜리 호출에 사용한다.
 final calendarIntentProvider = Provider<void Function(bool)>((ref) {
-  final repo = ref.read(todoRepositoryProvider);
+  final repo = ref.watch(todoRepositoryProvider);
   if (repo is CalendarAwareTodoRepository) return repo.intendCalendar;
   return (_) {};
 });

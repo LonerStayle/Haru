@@ -6,16 +6,8 @@ import 'calendar_sync_coordinator.dart';
 
 /// 자동 동기화 트리거. **연결된 모든 서비스**를 한 tick 에 돈다.
 ///
-/// 이 앱에는 [WidgetsBindingObserver] 를 쓰는 곳이 한 군데도 없었다 — 캘린더
-/// 연동이 처음으로 "앱이 다시 앞으로 나왔을 때" 를 알아야 하는 기능이다.
-///
-/// 트리거는 셋:
-/// - **시작 직후 1회** — 다른 기기에서 바뀐 내용을 바로 반영
-/// - **포그라운드 복귀** — macOS 는 창 포커스, Android 는 앱 전환 복귀에서 발생
-/// - **주기** (기본 5분) — 앱이 떠 있는 동안만. `paused` 면 타이머를 멈춘다
-///
-/// 실시간(수 초)을 노리지 않는 이유는 구글 API 쿼터와 배터리다. Supabase 쪽
-/// 실시간 동기화와 달리 캘린더는 사람이 다른 앱에서 고치는 빈도가 훨씬 낮다.
+/// 시작·포그라운드 복귀·5분 주기에는 양방향으로 동기화한다.
+/// 새 작업은 짧게 모아 전송만 하고, 캘린더 변경분은 다음 주기에 받는다.
 class CalendarSyncScheduler with WidgetsBindingObserver {
   CalendarSyncScheduler({
     required this.coordinators,
@@ -35,6 +27,20 @@ class CalendarSyncScheduler with WidgetsBindingObserver {
   final Duration interval;
 
   Timer? _timer;
+  Timer? _pushTimer;
+  Future<void> _tail = Future.value();
+
+  /// 진행 중인 요청의 정리가 끝난 뒤 계정이나 DB를 닫을 수 있게 한다.
+  Future<void> get idle => _tail;
+
+  void schedulePush() {
+    _pushTimer?.cancel();
+    if (!_started || !autoSyncEnabled()) return;
+    _pushTimer = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_tick(pushOnly: true));
+    });
+  }
+
   bool _started = false;
 
   /// 앱 시작 시 1회 호출. 즉시 한 번 돌리고 주기 타이머를 건다.
@@ -49,6 +55,7 @@ class CalendarSyncScheduler with WidgetsBindingObserver {
   void dispose() {
     if (!_started) return;
     _started = false;
+    _pushTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _timer = null;
@@ -59,12 +66,27 @@ class CalendarSyncScheduler with WidgetsBindingObserver {
   /// 한 서비스라도 실패하거나 재인증이 필요하면 [CalendarSyncNowFailed] 를 던진다 —
   /// 설정 화면이 결과를 사실대로 알리게(예전엔 실패해도 "동기화했어요" 였다).
   /// 나머지 서비스는 끝까지 돈다(실패 격리).
-  Future<void> syncNow() async {
+  Future<void> syncNow() => _enqueue(pushOnly: false);
+
+  // 수신 도중 등록된 작업도 앞선 동기화가 끝난 직후 처리한다.
+  Future<void> _enqueue({required bool pushOnly}) {
+    final result = _tail.then((_) => _run(pushOnly));
+    _tail = result.catchError((Object _) {});
+    return result;
+  }
+
+  Future<void> _run(bool pushOnly) async {
     var failed = false;
     var authRequired = false;
     for (final coordinator in coordinators) {
-      final outcome = await coordinator.syncNow();
-      failed = failed || outcome.failed;
+      final outcome = pushOnly
+          ? await coordinator.pushPending()
+          : await coordinator.syncNow();
+      failed =
+          failed ||
+          outcome.failed ||
+          outcome.push.retryable > 0 ||
+          outcome.push.dropped > 0;
       authRequired = authRequired || outcome.authRequired;
     }
     if (failed || authRequired) {
@@ -80,9 +102,12 @@ class CalendarSyncScheduler with WidgetsBindingObserver {
         _restartTimer();
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
-        // 백그라운드에서까지 돌 이유가 없다 — 쿼터와 배터리만 쓴다.
+        // 방금 저장한 변경은 400ms를 기다리지 않고 전송한다. 주기 조회는 멈춘다.
+        final pending = _pushTimer?.isActive ?? false;
+        _pushTimer?.cancel();
         _timer?.cancel();
         _timer = null;
+        if (pending) unawaited(_tick(pushOnly: true));
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
         break;
@@ -94,9 +119,13 @@ class CalendarSyncScheduler with WidgetsBindingObserver {
     _timer = Timer.periodic(interval, (_) => unawaited(_tick()));
   }
 
-  Future<void> _tick() async {
+  Future<void> _tick({bool pushOnly = false}) async {
     if (!autoSyncEnabled()) return;
-    await syncNow();
+    try {
+      await _enqueue(pushOnly: pushOnly);
+    } on CalendarSyncNowFailed catch (e) {
+      debugPrint('[solo_todo] 자동 동기화 실패: $e');
+    }
   }
 }
 

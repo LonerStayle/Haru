@@ -50,21 +50,19 @@ class CalendarOpDecision {
       'provider: ${provider.wire})';
 }
 
-/// 이 필드들이 바뀌면 이벤트도 바뀌어야 한다.
-///
-/// 여기 없는 필드(sortOrder / parentId / description / calendarEventId ...)는
-/// 아무리 바뀌어도 캘린더를 건드리지 않는다. 이 구분이 이 파일의 존재 이유다 —
-/// `reorderSiblings` 는 형제 전체를 upsert 하므로, 판정이 느슨하면 순서 한 번
-/// 바꿀 때마다 구글 API 가 형제 수만큼 호출된다.
+/// Google 원본의 시각을 다시 보내야 하는지 저장 시점에 판정한다.
+bool calendarTimeChanged(Todo a, Todo b) =>
+    a.dueAt != b.dueAt ||
+    a.endAt != b.endAt ||
+    a.isAllDay != b.isAllDay ||
+    a.timeAnchor != b.timeAnchor;
+
 bool _watchedFieldsChanged(Todo a, Todo b) {
   // 카테고리는 **id 만** 본다. label/색/아이콘은 조회 시점 join 으로 복원되는
   // 표시 속성이라 내용 변경이 아니다 (TodoActionsController._isUnchanged 와 동일 규칙).
   if (a.category.id != b.category.id) return true;
   return a.title != b.title ||
-      a.dueAt != b.dueAt ||
-      a.endAt != b.endAt ||
-      a.isAllDay != b.isAllDay ||
-      a.timeAnchor != b.timeAnchor ||
+      calendarTimeChanged(a, b) ||
       a.doneAt != b.doneAt ||
       a.type != b.type ||
       a.recurrenceRule != b.recurrenceRule ||
@@ -76,8 +74,29 @@ bool _watchedFieldsChanged(Todo a, Todo b) {
 bool _isSeriesInstance(Todo t) => t.seriesId != null && !t.isSeriesMaster;
 
 /// 이 할 일이 캘린더에 있을 수 있는 종류인가 (내용 무관, 자격 판정).
-bool _eligible(Todo t) =>
-    t.type == TodoType.task && t.dueAt != null && !_isSeriesInstance(t);
+bool canRegisterGoogleTask(Todo t) =>
+    t.type == TodoType.task &&
+    !t.isInRecurringSeries &&
+    t.recurrenceRule == null;
+
+bool eligibleForRegistration(Todo t, CalendarProvider provider) =>
+    provider == CalendarProvider.googleTasks
+    ? canRegisterGoogleTask(t)
+    : t.type == TodoType.task && t.dueAt != null && !_isSeriesInstance(t);
+
+Set<String> googleTaskChanges(Todo a, Todo b) {
+  DateTime? day(DateTime? value) {
+    final date = value?.toLocal();
+    return date == null ? null : DateTime(date.year, date.month, date.day);
+  }
+
+  return {
+    if (a.title != b.title) 'title',
+    if ((a.description ?? '') != (b.description ?? '')) 'notes',
+    if (a.isDone != b.isDone) 'status',
+    if (day(a.dueAt) != day(b.dueAt)) 'due',
+  };
+}
 
 /// 한 번의 저장([prev] → [next])이 캘린더에 무엇을 해야 하는지 판정하는 순수 함수.
 ///
@@ -104,7 +123,7 @@ CalendarOpDecision decideCalendarOp({
     final linkedProvider = CalendarProvider.fromWire(
       next.calendarProvider ?? prev?.calendarProvider,
     );
-    if (!_eligible(next)) {
+    if (!eligibleForRegistration(next, linkedProvider)) {
       return CalendarOpDecision(
         CalendarOpKind.delete,
         eventId: eventId,
@@ -115,7 +134,16 @@ CalendarOpDecision decideCalendarOp({
     // 변경 전 상태를 모르면(다른 기기가 만든 항목이 처음 도착한 경우 등) 되쏘지
     // 않는다. 우리가 만든 변경이 아니므로 캘린더는 이미 최신일 가능성이 높다.
     if (prev == null) return const CalendarOpDecision.none();
-    if (!_watchedFieldsChanged(prev, next)) {
+    // Google에서 가져온 일정은 하루의 완료·분류만 바뀌면 전송하지 않는다.
+    if (linkedProvider == CalendarProvider.google &&
+        next.isFromCalendar &&
+        prev.title == next.title &&
+        !calendarTimeChanged(prev, next)) {
+      return const CalendarOpDecision.none();
+    }
+    if (linkedProvider == CalendarProvider.googleTasks
+        ? googleTaskChanges(prev, next).isEmpty
+        : !_watchedFieldsChanged(prev, next)) {
       return const CalendarOpDecision.none();
     }
     return CalendarOpDecision(
@@ -127,7 +155,7 @@ CalendarOpDecision decideCalendarOp({
   }
 
   // 링크가 없다 — 새로 만들 자격과 의사가 모두 있어야 만든다.
-  if (_eligible(next) && addToCalendar) {
+  if (eligibleForRegistration(next, createProvider) && addToCalendar) {
     return CalendarOpDecision(
       CalendarOpKind.create,
       calendarId: writeCalendarId,

@@ -180,7 +180,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.memory() : super(NativeDatabase.memory());
 
   @override
-  int get schemaVersion => 12;
+  int get schemaVersion => 13;
 
   /// `storeDateTimeAsText: true` — DateTime 을 ISO 8601 text 로 저장.
   /// 기본 (unix int) 은 fetch 시 항상 local time 으로 변환되어 UTC↔local 구분을 잃는다.
@@ -209,14 +209,17 @@ class AppDatabase extends _$AppDatabase {
   ///   (Microsoft 365 연동 병존 — 어느 서비스의 이벤트인지 구분). 둘 다 nullable 이라
   ///   기존 row 는 null = 구글로 읽힌다. PRAGMA 가드로 idempotent.
   /// - v12: todos.attachments 컬럼 추가 (참고 사진 키 JSON 배열). PRAGMA 가드로 idempotent.
+  /// - v13: Google 일정 분류 대기함. 할 일·원격 전송 큐와 분리한다.
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
       await m.createAll();
+      await _createInbox();
       // 신규 DB — 5 builtin 카테고리 seed.
       await _seedBuiltinCategories();
     },
     onUpgrade: (m, from, to) async {
+      if (from < 13) await _createInbox();
       // 1 → 2: v1.1 트리 / 메모 모델용 3 컬럼 추가.
       // withDefault('task') / withDefault(0) 가 ALTER TABLE 시 자동 적용 (Drift) —
       // 기존 row 도 type='task' / sort_order=0 으로 채워진다. parent_id 는 nullable
@@ -362,6 +365,13 @@ class AppDatabase extends _$AppDatabase {
     },
   );
 
+  Future<void> _createInbox() => customStatement('''
+    CREATE TABLE IF NOT EXISTS google_inbox (
+      calendar_id TEXT NOT NULL, event_id TEXT NOT NULL,
+      payload TEXT, PRIMARY KEY(calendar_id, event_id)
+    )
+  ''');
+
   /// 5 builtin 카테고리를 categories 에 seed.
   /// [InsertMode.insertOrIgnore] — 이미 같은 id 가 있으면 무시 (사용자가 builtin 을
   /// 삭제했다가 다른 디바이스에서 다시 migrate 가 일어나도 conflict 없이 idempotent).
@@ -398,6 +408,8 @@ class AppDatabase extends _$AppDatabase {
     await transaction(() async {
       await delete(todos).go();
       await delete(outboxEntries).go();
+      await customStatement('DELETE FROM google_inbox');
+      notifyUpdates({const TableUpdate('google_inbox')});
     });
   }
 }

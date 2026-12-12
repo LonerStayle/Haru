@@ -55,11 +55,12 @@ class RecurrenceRule {
     DateTime anchor,
     DateTime until, {
     int maxCount = 1000,
+    DateTime? from,
   }) {
     final a = _dateOnly(anchor);
     final end = _dateOnly(until);
     final out = <DateTime>[];
-    var cursor = a;
+    var cursor = from != null && from.isAfter(a) ? _dateOnly(from) : a;
     while (!cursor.isAfter(end) && out.length < maxCount) {
       if (_isOccurrence(cursor, a)) out.add(cursor);
       cursor = cursor.add(const Duration(days: 1));

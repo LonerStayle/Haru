@@ -82,7 +82,7 @@ final carryoverCountProvider = Provider<int>((ref) {
 /// [currentDayProvider] 를 watch 하므로 **앱 시작 + 자정 롤오버**마다 재평가된다.
 ///
 /// 멱등: [RecurrenceMaterializer] 가 `(seriesId,발생일)` 중복을 가드하므로, upsert 후
-/// watchAll 재emit 되어도 새로 만들 게 없으면 멈춘다. 진행 중 재진입은 [busy] 가드로 차단.
+/// watchAll 재emit 되어도 새로 만들 게 없으면 멈춘다. asyncMap으로 완료 직후의 재평가도 순서대로 처리한다.
 ///
 /// 이 provider 는 **lazy** — HomeScreen 이 watch 해야 활성화된다(앱 메인 화면 동안 동작).
 final recurrenceMaterializerProvider = Provider<void>((ref) {
@@ -90,26 +90,27 @@ final recurrenceMaterializerProvider = Provider<void>((ref) {
   final repo = ref.watch(todoRepositoryProvider);
   final nowFn = ref.watch(nowProvider);
 
-  var busy = false;
-  final sub = repo.watchAll().listen((all) async {
-    if (busy) return;
-    final masters = RecurrenceMaterializer.activeMasters(all);
-    if (masters.isEmpty) return;
-    busy = true;
-    try {
-      final existing = RecurrenceMaterializer.indexExistingInstanceDates(all);
-      final fresh = RecurrenceMaterializer.materializeDue(
-        masters,
-        existing,
-        nowFn(),
-      );
-      for (final inst in fresh) {
-        await repo.upsert(inst);
-      }
-    } finally {
-      busy = false;
-    }
-  });
+  final sub = repo
+      .watchAll()
+      .asyncMap((all) async {
+        final masters = RecurrenceMaterializer.activeMasters(all);
+        if (masters.isEmpty) return;
+        final now = nowFn();
+        final existing = RecurrenceMaterializer.indexExistingInstanceDates(all);
+        final fresh = RecurrenceMaterializer.materializeDue(
+          masters,
+          existing,
+          now,
+        );
+        final next = RecurrenceMaterializer.nextPending([
+          ...all,
+          ...fresh,
+        ], now);
+        for (final inst in [...fresh, ...next]) {
+          if (await repo.getById(inst.id) == null) await repo.upsert(inst);
+        }
+      })
+      .listen((_) {});
   ref.onDispose(sub.cancel);
 });
 

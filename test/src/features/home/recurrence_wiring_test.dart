@@ -1,3 +1,4 @@
+import 'package:solo_todo/src/domain/policies/recurrence_dedup_policy.dart';
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,6 +45,46 @@ Todo _master({
 void main() {
   // 트리거(스트림+async upsert)는 실제 async — 폴링으로 안정화 대기.
   group('recurrenceMaterializerProvider', () {
+    test('매월 말일 완료 시 다음 한 건만 생성하고 완료 취소 후 재체크해도 중복되지 않는다', () async {
+      final db = AppDatabase.memory();
+      addTearDown(db.close);
+      final now = DateTime(2026, 1, 31, 10);
+      await db.todosDao.upsert(
+        _master(
+          id: 'month',
+          rule: const RecurrenceRule(freq: RecurrenceFreq.monthly),
+          dueAt: now,
+        ),
+      );
+      final c = _container(db, () => now);
+      addTearDown(c.dispose);
+      c.read(recurrenceMaterializerProvider);
+      Future<Todo> waitFor(String id) => db.todosDao
+          .watchAll()
+          .firstWhere((all) => all.any((t) => t.id == id))
+          .then((all) => all.firstWhere((t) => t.id == id))
+          .timeout(const Duration(seconds: 3));
+      final jan = await waitFor('month#20260131');
+      expect((await db.todosDao.watchAll().first).length, 2);
+      await db.todosDao.upsert(jan.copyWith(doneAt: now));
+      final feb = await waitFor('month#20260228');
+      expect(feb.dueAt!.toLocal().hour, 10);
+      await db.todosDao.upsert(jan);
+      final visible = RecurrenceDedupPolicy.forList(
+        await db.todosDao.watchAll().first,
+      );
+      expect(visible.single.id, jan.id);
+      await db.todosDao.upsert(jan.copyWith(doneAt: now));
+      await db.todosDao.upsert(feb.copyWith(doneAt: now));
+      await waitFor('month#20260331');
+      expect(
+        (await db.todosDao.watchAll().first)
+            .where((t) => !t.isSeriesMaster && !t.isDone)
+            .length,
+        1,
+      );
+    });
+
     test('누락 인스턴스를 결정적 id 로 생성', () async {
       final db = AppDatabase.memory();
       addTearDown(db.close);

@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../../core/ui_prefs.dart';
 import '../../domain/group.dart';
 import '../../domain/todo.dart';
+import '../../domain/policies/recurrence_dedup_policy.dart';
 import '../../data/providers.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/todo_tile.dart';
@@ -43,7 +44,7 @@ class TimelineScreen extends ConsumerWidget {
 
     // 날짜 지정 + 미완료 task 만 (+ 보관 카테고리 제외).
     final dated =
-        allTodos
+        RecurrenceDedupPolicy.forList(allTodos)
             .where(
               (t) =>
                   t.type == TodoType.task &&

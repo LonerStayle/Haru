@@ -54,7 +54,7 @@ sealed class CalendarEntry {
 
 /// 실제 [Todo] 한 건.
 class TodoEntry extends CalendarEntry {
-  TodoEntry(this.todo)
+  TodoEntry(this.todo, {this.googleColor, this.seriesEventId})
     : assert(todo.dueAt != null, 'dueAt 없는 Todo 는 캘린더 엔트리가 될 수 없다'),
       startDate = dateOnly(todo.dueAt!.toLocal()),
       endDate = _resolveEndDate(todo),
@@ -66,12 +66,18 @@ class TodoEntry extends CalendarEntry {
   /// 원래 날짜 칸의 [TodoEntry] 는 그대로 두고 이것을 더한다. 날짜 없는 진행중은
   /// 이것만 생긴다. [Todo.dueAt] 는 건드리지 않는 순수 표시용이라, 드래그·체크·편집은
   /// [todo] 원본을 대상으로 평소와 똑같이 동작한다.
-  TodoEntry.pinnedToday(this.todo, DateTime today)
-    : startDate = dateOnly(today),
-      endDate = dateOnly(today),
-      isPinnedToday = true;
+  TodoEntry.pinnedToday(
+    this.todo,
+    DateTime today, {
+    this.googleColor,
+    this.seriesEventId,
+  }) : startDate = dateOnly(today),
+       endDate = dateOnly(today),
+       isPinnedToday = true;
 
   final Todo todo;
+  // 표시에만 사용한다. 개별 회차를 Google 마스터와 직접 연결하지 않는다.
+  final String? seriesEventId;
 
   /// [TodoEntry.pinnedToday] 로 만든 오늘 칸 복제본인가.
   final bool isPinnedToday;
@@ -96,7 +102,9 @@ class TodoEntry extends CalendarEntry {
   String get title => todo.title;
 
   @override
-  Color get color => todo.category.color;
+  Color get color => googleColor ?? todo.category.color;
+
+  final Color? googleColor;
 
   @override
   bool get isDone => todo.isDone;
@@ -133,10 +141,13 @@ class TodoEntry extends CalendarEntry {
 /// 실체화하므로 미래 회차는 존재하지 않는다. 캘린더는 마스터의 규칙으로 미래 발생일을
 /// 런타임 계산해 이 고스트로 그리고, 사용자가 건드리는 순간 실체화한다.
 class RecurringGhostEntry extends CalendarEntry {
-  RecurringGhostEntry({required this.master, required DateTime date})
-    : assert(master.dueAt != null, '반복 마스터는 anchor(dueAt) 를 가진다'),
-      startDate = dateOnly(date),
-      endDate = DateTime(date.year, date.month, date.day + _spanDays(master));
+  RecurringGhostEntry({
+    required this.master,
+    required DateTime date,
+    this.googleColor,
+  }) : assert(master.dueAt != null, '반복 마스터는 anchor(dueAt) 를 가진다'),
+       startDate = dateOnly(date),
+       endDate = DateTime(date.year, date.month, date.day + _spanDays(master));
 
   /// 이 회차가 속한 반복 마스터. 실체화할 때 그대로 쓴다.
   final Todo master;
@@ -161,7 +172,8 @@ class RecurringGhostEntry extends CalendarEntry {
   String get title => master.title;
 
   @override
-  Color get color => master.category.color;
+  Color get color => googleColor ?? master.category.color;
+  final Color? googleColor;
 
   /// 고스트는 실체가 없으므로 완료일 수 없다.
   @override
@@ -215,6 +227,7 @@ class GoogleEventEntry extends CalendarEntry {
   GoogleEventEntry({
     required this.id,
     this.recurringEventId,
+    this.googleColor,
     required this.title,
     required DateTime start,
     required DateTime end,
@@ -248,7 +261,9 @@ class GoogleEventEntry extends CalendarEntry {
   final bool isAllDay;
 
   @override
-  Color get color => eventColor;
+  Color get color => googleColor ?? eventColor;
+
+  final Color? googleColor;
 
   /// 구글 이벤트에는 완료 개념이 없다.
   @override

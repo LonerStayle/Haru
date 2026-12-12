@@ -389,6 +389,27 @@ void main() {
       api = SupabaseTodosApi(client);
     });
 
+    test('다른 기기에서도 반복 마스터와 회차를 구분할 수 있다', () {
+      final now = DateTime.utc(2026, 1, 31);
+      final master = Todo(
+        id: 'master',
+        title: '매월',
+        category: Category.daily,
+        dueAt: now,
+        createdAt: now,
+        updatedAt: now,
+        seriesId: 'master',
+        isSeriesMaster: true,
+        recurrenceRule: 'monthly',
+        recurrenceEndAt: now,
+      );
+      final restored = api.todoFromRow(api.rowForTest(master, 'user'));
+      expect(restored.isRecurringMaster, isTrue);
+      expect(restored.seriesId, master.id);
+      expect(restored.recurrenceEndAt, now);
+      expect(restored.recurrenceRule, 'monthly');
+    });
+
     test('rowForTest — calendarId(primary) + calendarOrigin(gcal)', () {
       final row = api.rowForTest(
         Todo(

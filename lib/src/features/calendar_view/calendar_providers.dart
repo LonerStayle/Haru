@@ -6,6 +6,7 @@ import '../../data/providers.dart';
 import '../../domain/recurrence_materializer.dart';
 import '../../domain/todo.dart';
 import '../calendar/calendar_settings.dart';
+import '../calendar/calendar_event.dart';
 import '../calendar/google_auth_service.dart';
 import '../calendar/google_events_service.dart';
 import '../category/categories_controller.dart';
@@ -55,6 +56,14 @@ List<CalendarEntry> buildCalendarEntries({
   required DateTime now,
 }) {
   final out = <CalendarEntry>[];
+  final seriesLinks = {
+    for (final m in all)
+      if (m.isSeriesMaster &&
+          m.seriesId != null &&
+          CalendarProvider.fromWire(m.calendarProvider) ==
+              CalendarProvider.google)
+        m.seriesId!: m.calendarEventId,
+  };
   final today0 = dateOnly(now);
 
   for (final t in all) {
@@ -63,7 +72,9 @@ List<CalendarEntry> buildCalendarEntries({
     // 안 그러면 anchor 날짜에 유령 항목이 하나 더 뜬다.
     if (t.isSeriesMaster) continue;
     if (archivedIds.contains(t.category.id)) continue;
-    final dated = t.dueAt == null ? null : TodoEntry(t);
+    final dated = t.dueAt == null
+        ? null
+        : TodoEntry(t, seriesEventId: seriesLinks[t.seriesId]);
     if (dated != null) out.add(dated);
     // 진행중은 날짜와 무관하게 오늘 칸에도 — 이미 오늘 칸에 보이면(오늘 날짜 / 오늘을
     // 걸친 기간) 같은 칸에 두 번 그리지 않는다.
@@ -264,13 +275,64 @@ final calendarBucketsProvider = Provider.family
             : const <GoogleEventEntry>[];
         return entries.whenData(
           (list) => bucketByDate(
-            entries: [...list, ...hideLinkedGoogleEvents(google, list)],
+            entries: mergeGoogleEntries(google, list),
             rangeStart: range.start,
             rangeEnd: range.end,
           ),
         );
       },
     );
+
+/// 중복을 숨기기 전에 같은 일정·반복 회차의 지정색을 로컬 칩에 반영한다.
+@visibleForTesting
+List<CalendarEntry> mergeGoogleEntries(
+  List<GoogleEventEntry> events,
+  List<CalendarEntry> local,
+) {
+  if (events.isEmpty) return local;
+  final byId = {for (final e in events) e.id: e.googleColor};
+  final byDate = {
+    for (final e in events)
+      if (e.recurringEventId != null)
+        (e.recurringEventId, e.startDate): e.googleColor,
+  };
+  CalendarEntry applyColor(CalendarEntry entry) {
+    if (entry is RecurringGhostEntry) {
+      final master = entry.master;
+      final id = master.calendarEventId;
+      if (id == null ||
+          CalendarProvider.fromWire(master.calendarProvider) !=
+              CalendarProvider.google) {
+        return entry;
+      }
+      final color = byDate[(id, entry.startDate)] ?? byId[id];
+      return color == null
+          ? entry
+          : RecurringGhostEntry(
+              master: master,
+              date: entry.startDate,
+              googleColor: color,
+            );
+    }
+    if (entry is! TodoEntry || entry.isPinnedToday) return entry;
+    final id = entry.todo.calendarEventId ?? entry.seriesEventId;
+    if (id == null ||
+        CalendarProvider.fromWire(entry.todo.calendarProvider) !=
+            CalendarProvider.google) {
+      return entry;
+    }
+    final color = byId[id] ?? byDate[(id, entry.startDate)];
+    return color == null
+        ? entry
+        : TodoEntry(
+            entry.todo,
+            googleColor: color,
+            seriesEventId: entry.seriesEventId,
+          );
+  }
+
+  return [...local.map(applyColor), ...hideLinkedGoogleEvents(events, local)];
+}
 
 /// 구글 오버레이에서 **이미 할 일로 보이는 일정**을 뺀다 — 같은 일이 카테고리 색 칩과
 /// 회색 구글 칩으로 두 번 보이던 문제(2026-09-25 대표님 제보).
@@ -295,7 +357,11 @@ List<GoogleEventEntry> hideLinkedGoogleEvents(
       case TodoEntry(isPinnedToday: true):
         continue;
       case TodoEntry(:final todo):
-        final id = todo.calendarEventId;
+        if (CalendarProvider.fromWire(todo.calendarProvider) !=
+            CalendarProvider.google) {
+          continue;
+        }
+        final id = todo.calendarEventId ?? e.seriesEventId;
         if (id == null) continue;
         linked.add(id);
         if (todo.seriesId != null) {
@@ -304,6 +370,10 @@ List<GoogleEventEntry> hideLinkedGoogleEvents(
           (singleDates[id] ??= {}).add(e.startDate);
         }
       case RecurringGhostEntry(:final master):
+        if (CalendarProvider.fromWire(master.calendarProvider) !=
+            CalendarProvider.google) {
+          continue;
+        }
         final id = master.calendarEventId;
         if (id != null) series.add(id);
       default:

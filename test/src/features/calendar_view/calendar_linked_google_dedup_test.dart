@@ -1,3 +1,4 @@
+import 'dart:ui' show Color;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:solo_todo/src/domain/category.dart';
@@ -74,6 +75,27 @@ void main() {
       g('solo', d),
     ];
     expect(ids(events, local), ['solo']);
+  });
+
+  test('가져온 반복 일정은 중복 없이 회차 지정색을 표시한다', () {
+    const color = Color(0xff008855);
+    final item = todo('local', d, eventId: 'master');
+    final merged = mergeGoogleEntries(
+      [
+        GoogleEventEntry(
+          id: 'instance',
+          recurringEventId: 'master',
+          title: '회의',
+          start: d,
+          end: d,
+          isAllDay: true,
+          googleColor: color,
+        ),
+      ],
+      [TodoEntry(item)],
+    );
+    expect(merged.single.color, color);
+    expect((merged.single as TodoEntry).todo, item);
   });
 
   test('연결된 할 일이 없으면 그대로 돌려준다', () {

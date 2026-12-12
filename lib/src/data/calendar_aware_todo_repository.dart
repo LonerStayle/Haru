@@ -7,6 +7,7 @@ import '../domain/todo.dart';
 import '../features/calendar/calendar_event.dart';
 import '../features/calendar/calendar_op_decider.dart';
 import '../features/calendar/calendar_settings.dart';
+import '../features/calendar/google_inbox.dart';
 import 'local/app_database.dart';
 import 'local/calendar_ops_dao.dart';
 import 'todo_repository.dart';
@@ -44,18 +45,15 @@ class CalendarAwareTodoRepository implements TodoRepository {
 
   /// **다음 upsert 1회에만** 적용되는 명시적 등록 의사.
   ///
-  /// 편집 시트의 "Google Calendar 에 등록" 토글이 저장 직전에 세팅한다. 기본값
-  /// ([CalendarSettings.defaultAddToCalendar])만으로는 "이번 항목만 올리지 않기" 를
-  /// 표현할 수 없기 때문이다. 1인 사용자 앱이라 저장이 순차적이므로 one-shot 으로
-  /// 충분하고, 소비 후 즉시 비워 다음 저장에 새어나가지 않게 한다.
+  /// 일괄 정리 등 기존 호출자용이다. 추가·편집 시트는 항목별 인자를 직접 전달한다.
   bool? _pendingIntent;
 
   void intendCalendar(bool addToCalendar) => _pendingIntent = addToCalendar;
 
-  bool _consumeIntent() {
+  bool? _consumeIntent() {
     final v = _pendingIntent;
     _pendingIntent = null;
-    return v ?? settings().defaultAddToCalendar;
+    return v;
   }
 
   // --- 읽기 — 전부 위임 ------------------------------------------------
@@ -83,18 +81,101 @@ class CalendarAwareTodoRepository implements TodoRepository {
   // --- 쓰기 — 위임 후 판정 ---------------------------------------------
 
   @override
-  Future<void> upsert(Todo todo) async {
-    final addToCalendar = _consumeIntent();
+  Future<void> upsert(
+    Todo todo, {
+    bool? addToCalendar,
+    CalendarProvider? destination,
+  }) async {
+    final intent = _consumeIntent();
     final current = settings();
     // 변경 전 상태를 먼저 확보한다 — 무엇이 바뀌었는지 알아야 판정할 수 있다.
     final prev = await inner.getById(todo.id);
 
     // **저장이 먼저다.** 캘린더 쪽에서 무슨 일이 나든 로컬 저장을 막아선 안 된다.
+    // 편집 시트가 열린 사이 전송이 끝났다면 새 링크를 지우지 않는다.
+    if (prev != null &&
+        prev.calendarEventId != null &&
+        todo.calendarEventId == null) {
+      todo = todo.copyWith(
+        calendarEventId: prev.calendarEventId,
+        calendarId: prev.calendarId,
+        calendarProvider: prev.calendarProvider,
+        calendarOrigin: prev.calendarOrigin,
+      );
+    }
+    if (prev != null &&
+        todo.calendarEventId == null &&
+        addToCalendar == false) {
+      await ops.cancelCreate(todo.id);
+    }
     await inner.upsert(todo);
 
+    // 마지막 토글 선택은 신규·날짜 지정 시에만 적용한다. 정렬·완료는 등록 의사가 아니다.
+    final register =
+        addToCalendar ??
+        intent ??
+        (prev?.dueAt == null &&
+            todo.dueAt != null &&
+            current.defaultAddToCalendar &&
+            current.creationTarget()?.provider != CalendarProvider.googleTasks);
+    await _queueChange(prev, todo, register, current, destination);
+  }
+
+  Future<CalendarProvider?> pendingDestination(String id) async {
+    final pending = await ops.pendingCreate(id);
+    return pending == null ? null : CalendarProvider.fromWire(pending.provider);
+  }
+
+  Future<void> restoreDeleted(Todo todo) async {
+    final event = todo.calendarEventId;
+    if (event == null || await ops.cancelDelete(todo.id, event) > 0) {
+      await inner.upsert(todo);
+      return;
+    }
+    // An already completed remote deletion cannot be undone by reusing its ID.
+    // Keep the recovered item local until the user chooses to register again.
+    await inner.upsert(
+      todo.copyWith(
+        calendarEventId: null,
+        calendarId: null,
+        calendarOrigin: 'app',
+        calendarProvider: null,
+      ),
+    );
+  }
+
+  Future<void> registerExisting(Todo todo, {CalendarProvider? destination}) =>
+      _queueChange(todo, todo, true, settings(), destination);
+
+  /// 하루에서 반복을 멈춰도 Google의 시리즈 전체를 지우지 않는다.
+  Future<void> stopRecurrence(Todo master) async {
+    final current = await inner.getById(master.id);
+    if (current == null || !current.isRecurringMaster) return;
+    final event = current.calendarEventId;
+    if (CalendarProvider.fromWire(current.calendarProvider) !=
+        CalendarProvider.google) {
+      return deleteById(master.id);
+    }
+    await ops.cancelForTodo(master.id);
+    if (event != null) {
+      await GoogleInbox(
+        ops.attachedDatabase,
+      ).remove(current.calendarId ?? 'primary', event, skip: true);
+    }
+    await inner.deleteById(master.id);
+  }
+
+  Future<void> _queueChange(
+    Todo? prev,
+    Todo todo,
+    bool addToCalendar,
+    CalendarSettings current,
+    CalendarProvider? destination,
+  ) async {
     if (!current.anyConnected) return;
     // 새로 만들 대상은 "기본 서비스, 없으면 연결된 다른 쪽" — 그 판단은 설정이 한다.
-    final target = current.creationTarget();
+    final target = current.creationTarget(preferred: destination);
+    if (todo.calendarEventId == null && target == null) return;
     final decision = decideCalendarOp(
       prev: prev,
       next: todo,
@@ -105,7 +186,7 @@ class CalendarAwareTodoRepository implements TodoRepository {
     if (decision.kind == CalendarOpKind.none) return;
     // 연결이 끊긴 서비스로 보낼 작업은 쌓아봐야 실패만 반복한다.
     if (!current.viewFor(decision.provider).connected) return;
-    await _enqueue(decision, todo: todo);
+    await _enqueue(decision, todo: todo, previous: prev);
   }
 
   @override
@@ -131,9 +212,16 @@ class CalendarAwareTodoRepository implements TodoRepository {
     );
   }
 
-  Future<void> _enqueue(CalendarOpDecision decision, {required Todo todo}) {
+  Future<void> _enqueue(
+    CalendarOpDecision decision, {
+    required Todo todo,
+    Todo? previous,
+  }) {
     final isDelete = decision.kind == CalendarOpKind.delete;
-    return ops.enqueue(
+    final enqueue = decision.kind == CalendarOpKind.create
+        ? ops.replacePendingCreate
+        : ops.enqueue;
+    return enqueue(
       CalendarOpRow(
         id: _idGen(),
         kind: decision.kind.name,
@@ -141,10 +229,24 @@ class CalendarAwareTodoRepository implements TodoRepository {
         eventId: decision.eventId,
         calendarId: decision.calendarId ?? settings().writeCalendarId,
         provider: decision.provider.wire,
-        // 삭제는 이벤트 id 만 있으면 되고, 나머지는 스냅샷으로 보낸다. 큐에 쌓인 뒤
-        // 할 일이 또 바뀌어도 flush 시점에 최신 상태를 다시 읽으므로 스냅샷은
-        // 참고용이다 (오프라인 진단·복구에 쓰인다).
-        payload: isDelete ? null : jsonEncode(todo.toJson()),
+        // 값은 전송할 때 다시 읽되, Google 원본에서 수정할 필드는 저장 시점에 고정한다.
+        payload: isDelete
+            ? null
+            : jsonEncode({
+                ...todo.toJson(),
+                if (decision.kind == CalendarOpKind.update &&
+                    decision.provider == CalendarProvider.googleTasks &&
+                    previous != null)
+                  'taskFields': googleTaskChanges(previous, todo).toList(),
+                if (decision.kind == CalendarOpKind.update &&
+                    decision.provider == CalendarProvider.google &&
+                    todo.isFromCalendar &&
+                    previous != null)
+                  'googlePatch': {
+                    'title': previous.title != todo.title,
+                    'time': calendarTimeChanged(previous, todo),
+                  },
+              }),
         attempts: 0,
         lastError: null,
         nextAttemptAt: null,

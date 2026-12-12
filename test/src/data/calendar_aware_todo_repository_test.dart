@@ -9,6 +9,10 @@ import 'package:solo_todo/src/domain/category.dart';
 import 'package:solo_todo/src/domain/todo.dart';
 import 'package:solo_todo/src/features/calendar/calendar_settings.dart';
 
+import 'package:solo_todo/src/features/todo_actions/todo_actions_controller.dart';
+import 'package:solo_todo/src/features/add_todo/add_todo_controller.dart';
+import 'package:solo_todo/src/features/add_todo/add_todo_sheet.dart';
+
 void main() {
   late AppDatabase db;
   late CalendarAwareTodoRepository repo;
@@ -62,6 +66,47 @@ void main() {
   );
 
   Future<List<CalendarOpRow>> queue() => db.calendarOpsDao.dueOps(t0);
+
+  test('기존 할 일의 등록만 켜면 순서와 수정시각을 유지하고 전송한다', () async {
+    settings = settings.copyWith(defaultAddToCalendar: false);
+    await repo.upsert(make(dueAt: t0));
+    final current = (await repo.getById('todo-1'))!;
+    final actions = TodoActionsController(
+      repo,
+      () => t0.add(const Duration(hours: 1)),
+    );
+    expect(await actions.update(current, addToCalendar: true), current);
+    expect((await queue()).single.kind, 'create');
+    expect(await repo.getById(current.id), current);
+  });
+
+  test('일괄 등록에서도 항목별 선택이 기본값보다 우선한다', () async {
+    final controller = AddTodoController(
+      repo: repo,
+      now: () => t0,
+      calendar: null,
+    );
+    final created = await controller.addAll([
+      for (final enabled in [false, true])
+        AddTodoSubmission(
+          title: '할 일 $enabled',
+          category: Category.work,
+          dueAt: t0,
+          addToCalendar: enabled,
+        ),
+    ]);
+    expect((await queue()).single.todoId, created.last.id);
+  });
+
+  test('가져온 일정의 완료나 분류 변경은 Google 원본에 쓰지 않는다', () async {
+    final imported = make(
+      dueAt: t0,
+      calendarEventId: 'g1',
+    ).copyWith(calendarOrigin: 'gcal');
+    await repo.upsert(imported);
+    await repo.upsert(imported.copyWith(doneAt: t0, category: Category.daily));
+    expect(await queue(), isEmpty);
+  });
 
   group('읽기 — 그대로 위임한다', () {
     test('getById / watchAll 이 inner 결과를 낸다', () async {

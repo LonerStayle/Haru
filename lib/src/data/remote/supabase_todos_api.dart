@@ -87,6 +87,10 @@ class SupabaseTodosApi implements RemoteTodosApi {
     'end_at': t.endAt?.toUtc().toIso8601String(),
     'is_all_day': t.isAllDay,
     'time_anchor': t.timeAnchor,
+    'series_id': t.seriesId,
+    'recurrence_rule': t.recurrenceRule,
+    'recurrence_end_at': t.recurrenceEndAt?.toUtc().toIso8601String(),
+    'is_series_master': t.isSeriesMaster,
     // 참고 사진 키 목록 (jsonb 배열). 빈 목록도 그대로 보내 원격에서 지운 사진을 비운다.
     'attachments': t.attachments,
   };
@@ -135,6 +139,10 @@ class SupabaseTodosApi implements RemoteTodosApi {
     description: row['description'] as String?,
     // fast-tasks — 옛 row 는 컬럼이 없어 기본값으로 안전 복원.
     endAt: _parseTime(row['end_at']),
+    seriesId: row['series_id'] as String?,
+    recurrenceRule: row['recurrence_rule'] as String?,
+    recurrenceEndAt: _parseTime(row['recurrence_end_at']),
+    isSeriesMaster: _parseBool(row['is_series_master']),
     isAllDay: _parseBool(row['is_all_day']),
     timeAnchor: row['time_anchor'] is String
         ? row['time_anchor'] as String

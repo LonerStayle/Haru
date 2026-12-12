@@ -1,10 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/calendar_aware_todo_repository.dart';
 import '../../data/providers.dart';
 import '../../data/todo_repository.dart';
 import '../../domain/category.dart';
 import '../../domain/policies/move_policy.dart';
 import '../../domain/todo.dart';
+import '../../domain/recurrence_materializer.dart';
+import '../calendar/calendar_event.dart';
 
 /// Todo 한 건에 대한 도메인 액션 (체크 토글 / 삭제 / 카테고리 변경 등).
 ///
@@ -28,6 +31,28 @@ class TodoActionsController {
     return updated;
   }
 
+  /// 오늘 목록에 미래 일정이 안 보일 때도 다음 회차를 안내한다.
+  Future<DateTime?> nextRepeatDate(Todo completed) async {
+    final sid = completed.seriesId;
+    if (sid == null || completed.isSeriesMaster) return null;
+    final master = await _repo.getById(sid);
+    final rule = master?.recurrence;
+    final anchor = master?.dueAt;
+    final due = completed.dueAt;
+    if (master == null || rule == null || anchor == null || due == null) {
+      return null;
+    }
+    var date = rule.nextOccurrence(due, anchor);
+    while (true) {
+      final next = RecurrenceMaterializer.materializeOne(master, date, _now());
+      if (next == null) return null;
+      final saved = await _repo.getById(next.id);
+      if (saved == null) return next.dueAt?.toLocal();
+      if (!saved.isDone) return saved.dueAt?.toLocal();
+      date = rule.nextOccurrence(date, anchor);
+    }
+  }
+
   /// 진행중 상태를 토글. 미완료/완료 → 진행중, 진행중 → 미완료.
   ///
   /// Task B 불변식 — toggle 과 마찬가지로 **sortOrder 는 절대 바꾸지 않는다**
@@ -40,6 +65,13 @@ class TodoActionsController {
 
   /// id 기준 삭제. 호출자가 [restore] 로 되돌릴 수 있도록 원본은 호출자가 보관.
   Future<void> delete(Todo todo) => _repo.deleteById(todo.id);
+
+  Future<void> stopRecurrence(Todo master) {
+    final repo = _repo;
+    return repo is CalendarAwareTodoRepository
+        ? repo.stopRecurrence(master)
+        : delete(master);
+  }
 
   /// 항목과 그 **모든 하위 항목**을 지운다. 되돌리기용 스냅샷(본인 먼저)을 돌려준다.
   ///
@@ -65,13 +97,14 @@ class TodoActionsController {
     return snapshot;
   }
 
-  /// 삭제 되돌리기 — [restoreAll] 과 같되 **캘린더 연결은 끊고** 되살린다.
-  ///
-  /// 삭제할 때 연결된 캘린더 일정도 지우기로 예약됐으므로, 옛 일정 id 를 그대로 두면
-  /// 이후 수정이 없는 일정으로 간다. 연결을 비워 두면 저장 규칙(기본 캘린더 등록 설정)에
-  /// 따라 새 일정으로 다시 만들어진다.
+  /// 전송 전 삭제는 취소하고, 이미 삭제된 원본의 링크는 되살리지 않는다.
   Future<void> restoreDeleted(List<Todo> snapshot) async {
     for (final t in snapshot) {
+      final repo = _repo;
+      if (repo is CalendarAwareTodoRepository) {
+        await repo.restoreDeleted(t);
+        continue;
+      }
       await _repo.upsert(
         t.calendarEventId == null
             ? t
@@ -106,9 +139,31 @@ class TodoActionsController {
   /// **단, 진짜 바뀐 게 있을 때만 올린다.** 목록에서 항목을 탭하면 편집 시트가 열리므로
   /// (= 열람 경로), 아무것도 고치지 않고 저장만 눌러도 bump 되면 조회만으로 자리가 튄다.
   /// 내용이 그대로면 [_isUnchanged] 가 잡아내 아무것도 쓰지 않는다 (updatedAt 도 보존).
-  Future<Todo> update(Todo updated) async {
+  Future<CalendarProvider?> pendingDestination(String id) async {
+    final repo = _repo;
+    return repo is CalendarAwareTodoRepository
+        ? repo.pendingDestination(id)
+        : null;
+  }
+
+  Future<Todo> update(
+    Todo updated, {
+    bool? addToCalendar,
+    CalendarProvider? destination,
+  }) async {
     final current = await _repo.getById(updated.id);
-    if (current != null && _isUnchanged(current, updated)) return current;
+    final repository = _repo;
+    if (current != null && _isUnchanged(current, updated)) {
+      if (current.calendarEventId == null &&
+          repository is CalendarAwareTodoRepository) {
+        if (addToCalendar == true) {
+          await repository.registerExisting(current, destination: destination);
+        } else if (addToCalendar == false) {
+          await repository.ops.cancelCreate(current.id);
+        }
+      }
+      return current;
+    }
 
     final minSibling = await _repo.minSiblingSortOrder(
       categoryId: updated.category.id,
@@ -117,7 +172,15 @@ class TodoActionsController {
     final bumped = (minSibling ?? updated.sortOrder) - 1;
     final now = _now();
     final synced = updated.copyWith(updatedAt: now, sortOrder: bumped);
-    await _repo.upsert(synced);
+    if (repository is CalendarAwareTodoRepository) {
+      await repository.upsert(
+        synced,
+        addToCalendar: addToCalendar,
+        destination: destination,
+      );
+    } else {
+      await repository.upsert(synced);
+    }
     // 카테고리를 바꿨으면 자손도 통째로 따라간다. 이 앱은 자식이 부모 카테고리를
     // 상속하는 구조라, 본인만 옮기면 자손이 옛 카테고리 화면·집계에 남아 "카테고리를
     // 바꿨는데 절반만 옮겨간" 상태가 된다.

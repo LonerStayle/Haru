@@ -5,6 +5,7 @@ import 'package:solo_todo/src/data/local/app_database.dart';
 import 'package:solo_todo/src/data/local/local_todo_repository.dart';
 import 'package:solo_todo/src/domain/category.dart';
 import 'package:solo_todo/src/domain/todo.dart';
+import 'package:solo_todo/src/features/calendar/calendar_event.dart';
 import 'package:solo_todo/src/features/calendar/calendar_settings.dart';
 import 'package:solo_todo/src/features/calendar/calendar_sync_service.dart';
 
@@ -94,6 +95,28 @@ void main() {
     );
     settings = settings.copyWith(syncTokens: {...pull.newSyncTokens});
   }
+
+  test('Google 일정 제목만 수정하면 시간대와 반복 규칙을 전송하지 않는다', () async {
+    gateway.seedEvent(
+      cal,
+      CalEvent(
+        id: 'g',
+        title: '원본',
+        start: CalEventTime.at(t0),
+        end: CalEventTime.at(t0.add(const Duration(hours: 1))),
+        recurrence: const CalRecurrence(),
+      ),
+    );
+    await cycle();
+    final todo = (await uiRepo.watchAll().first).single;
+    await uiRepo.upsert(todo.copyWith(title: '새 제목'));
+    await sync.flushPending();
+    final patch = gateway.eventById(cal, 'g')!;
+    expect(patch.title, '새 제목');
+    expect(patch.start, isNull);
+    expect(patch.end, isNull);
+    expect(patch.recurrence, isNull);
+  });
 
   group('왕복이 스스로 멈춘다', () {
     test('등록 후 두 번 더 돌려도 큐가 비어 있다', () async {

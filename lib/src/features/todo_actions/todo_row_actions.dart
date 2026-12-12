@@ -17,16 +17,29 @@ import 'todo_actions_controller.dart';
 ///
 /// 시트 안의 '이동' 은 행이 이미 사라졌을 수 있어(시트에서 완료 → 완료 접기로 이동 등)
 /// 여는 순간 잡아 둔 Navigator·container 로 띄운다.
-Future<void> openTodoEdit(BuildContext context, WidgetRef ref, Todo todo) {
+Future<void> openTodoEdit(
+  BuildContext context,
+  WidgetRef ref,
+  Todo todo,
+) async {
   final actions = ref.read(todoActionsProvider);
   final navigator = Navigator.of(context);
   final container = ProviderScope.containerOf(context, listen: false);
+  final pending = todo.calendarEventId == null
+      ? await actions.pendingDestination(todo.id)
+      : null;
+  if (!context.mounted) return;
   return AddTodoSheet.show(
     context,
+    pendingDestination: pending,
     initialCategory: todo.category,
     initialTodo: todo,
     onSubmit: (_) {},
-    onUpdate: actions.update,
+    onEdit: (updated, register, destination) => actions.update(
+      updated,
+      addToCalendar: register,
+      destination: destination,
+    ),
     onStatusChanged: actions.updatePreservingOrder,
     onRequestMove: (item) =>
         showMoveTodoSheetOn(navigator.context, container, item: item),

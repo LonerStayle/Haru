@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/providers.dart';
 import '../../domain/category.dart';
 import '../../domain/todo.dart';
+import '../../domain/policies/recurrence_dedup_policy.dart';
 
 /// 트리 query / progress 계산용 providers + 도메인 함수.
 ///
@@ -24,7 +25,9 @@ final childrenOfProvider = StreamProvider.family<List<Todo>, String>((
   parentId,
 ) {
   final db = ref.watch(appDatabaseProvider);
-  return db.todosDao.watchChildrenOf(parentId);
+  return db.todosDao
+      .watchChildrenOf(parentId)
+      .map(RecurrenceDedupPolicy.forList);
 });
 
 /// 카테고리 root 의 직속 children — outline view 의 카테고리 헤더 아래 첫 단계.
@@ -33,7 +36,9 @@ final rootsOfCategoryProvider = StreamProvider.family<List<Todo>, Category>((
   category,
 ) {
   final db = ref.watch(appDatabaseProvider);
-  return db.todosDao.watchRootsOfCategory(category);
+  return db.todosDao
+      .watchRootsOfCategory(category)
+      .map(RecurrenceDedupPolicy.forList);
 });
 
 // ── Task D: 전체보기 [체크리스트] / [메모] 탭 분리용 필터 provider ──

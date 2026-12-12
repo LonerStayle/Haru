@@ -74,7 +74,11 @@ class CalendarSyncCoordinator {
 
   bool _running = false;
 
-  Future<SyncOutcome> syncNow() async {
+  Future<SyncOutcome> syncNow() => _sync(pushOnly: false);
+
+  Future<SyncOutcome> pushPending() => _sync(pushOnly: true);
+
+  Future<SyncOutcome> _sync({required bool pushOnly}) async {
     final settings = readSettings();
     if (!settings.viewFor(provider).connected || _running) {
       return const SyncOutcome.skipped();
@@ -83,16 +87,36 @@ class CalendarSyncCoordinator {
     try {
       final push = await service.flushPending();
       // 재인증이 필요하면 받아오기도 같은 실패다 — 두 번 실패시키지 않는다.
-      if (push.authRequired) {
+      if (pushOnly || push.authRequired) {
         return SyncOutcome(push: push, pull: const PullResult());
       }
 
+      final initial = settings.viewFor(provider);
+      bool active() {
+        final current = readSettings().viewFor(provider);
+        return current.connected &&
+            identical(initial.syncTokens, current.syncTokens) &&
+            identical(initial.readCalendarIds, current.readCalendarIds);
+      }
+
+      if (!active()) return const SyncOutcome.skipped();
       final pull = await service.pull(
         settings: settings,
         categoryFor: _categoryFor,
+        stillConnected: active,
       );
-      await _persist(pull);
-      return SyncOutcome(push: push, pull: pull);
+      if (!active()) return const SyncOutcome.skipped();
+      final failed = pull.failedCalendars.isNotEmpty;
+      await _persist(
+        pull,
+        active,
+        success:
+            !failed &&
+            !pull.authRequired &&
+            push.retryable == 0 &&
+            push.dropped == 0,
+      );
+      return SyncOutcome(push: push, pull: pull, failed: failed);
     } catch (e) {
       // 동기화 실패가 앱을 멈추게 해선 안 된다. 다음 회차에 다시 시도한다.
       debugPrint('[solo_todo] 캘린더 동기화 실패: $e');
@@ -105,25 +129,37 @@ class CalendarSyncCoordinator {
   /// 수신 결과를 설정에 반영한다 — 새 토큰과 마지막 동기화 시각.
   /// 자기 provider 의 칸만 건드린다 — 다른 서비스의 토큰을 날리면 그쪽이 다음
   /// 회차에 전체 재수집으로 떨어진다.
-  Future<void> _persist(PullResult pull) async {
-    final current = readSettings();
-    final view = current.viewFor(provider);
+  Future<void> _persist(
+    PullResult pull,
+    bool Function() active, {
+    required bool success,
+  }) async {
+    final view = readSettings().viewFor(provider);
     final tokens = Map<String, String>.of(view.syncTokens);
     for (final entry in pull.newSyncTokens.entries) {
+      if (!active()) return;
       tokens[entry.key] = entry.value;
       await preference.setSyncToken(provider, entry.key, entry.value);
     }
     // 만료됐는데 새 토큰도 못 받은 캘린더는 다음 회차가 전체 재수집으로 가야 한다.
     for (final calendarId in pull.expiredCalendars) {
       if (pull.newSyncTokens.containsKey(calendarId)) continue;
+      if (!active()) return;
       tokens.remove(calendarId);
       await preference.clearSyncToken(provider, calendarId);
     }
 
+    if (!active()) return;
+    final current = readSettings();
     writeSettings(
       current.withConnection(
         provider,
-        view.copyWith(syncTokens: tokens, lastSyncedAt: DateTime.now()),
+        current
+            .viewFor(provider)
+            .copyWith(
+              syncTokens: tokens,
+              lastSyncedAt: success ? DateTime.now() : null,
+            ),
       ),
     );
   }

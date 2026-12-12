@@ -12,6 +12,8 @@ import 'package:solo_todo/src/features/calendar/calendar_gateway.dart';
 import 'package:solo_todo/src/features/calendar/calendar_settings.dart';
 import 'package:solo_todo/src/features/calendar/calendar_settings_screen.dart';
 import 'package:solo_todo/src/features/calendar/google_auth_service.dart';
+import 'package:solo_todo/src/features/calendar/google_inbox.dart';
+import 'package:solo_todo/src/features/calendar/google_inbox_screen.dart';
 import 'package:solo_todo/src/features/category/categories_controller.dart';
 
 import 'fake_calendar_gateway.dart';
@@ -101,18 +103,26 @@ void main() {
   >
   pump(
     WidgetTester tester, {
+    CalendarProvider provider = CalendarProvider.google,
     bool available = true,
     CalendarSettings? initialSettings,
     List<CalendarInfo> calendars = _calendars,
     List<Category> categories = Category.builtinSeeds,
     int pendingCount = 0,
     bool authSucceeds = true,
+    CalendarGatewayException? listError,
   }) async {
     final store = _FakePreference(
       stored: initialSettings ?? const CalendarSettings(),
     );
     final auth = _FakeCalendarAuth(authSucceeds: authSucceeds);
-    final gateway = FakeCalendarGateway(calendars: calendars);
+    final gateway = FakeCalendarGateway(
+      calendars: calendars,
+      provider: provider,
+    );
+    if (listError != null) {
+      gateway.failNext(listError, op: CalendarOp.listCalendars);
+    }
 
     // 공통 옵션 제목이 붙어 목록이 길어졌다 — 아래쪽 버튼까지 한 화면에.
     await tester.binding.setSurfaceSize(const Size(800, 1400));
@@ -126,6 +136,8 @@ void main() {
       overrides: [
         googleCalendarAvailableProvider.overrideWithValue(available),
         calendarAuthProvider.overrideWithValue(auth),
+        googleTasksAuthProvider.overrideWithValue(auth),
+        googleTasksGatewayProvider.overrideWithValue(gateway),
         calendarSettingsPreferenceProvider.overrideWithValue(store),
         calendarGatewayProvider.overrideWithValue(gateway),
         activeCategoriesProvider.overrideWithValue(AsyncData(categories)),
@@ -142,7 +154,7 @@ void main() {
         container: container,
         child: MaterialApp(
           theme: AppTheme.mobileLight(),
-          home: const CalendarSettingsScreen(),
+          home: CalendarSettingsScreen(provider: provider),
         ),
       ),
     );
@@ -151,6 +163,159 @@ void main() {
 
     return (container: container, store: store, auth: auth);
   }
+
+  testWidgets('Tasks 연결은 쓰기 목록만 선택하고 가져올 목록과 카테고리는 사용자가 고른다', (tester) async {
+    final result = await pump(
+      tester,
+      provider: CalendarProvider.googleTasks,
+      initialSettings: const CalendarSettings(connected: true),
+      calendars: const [
+        CalendarInfo(id: 'list', summary: '내 할 일', accessRole: 'owner'),
+      ],
+    );
+    await tester.tap(find.byKey(const ValueKey('connect-button')));
+    await tester.pumpAndSettle();
+    expect(result.store.stored.googleTasks.connected, isTrue);
+    expect(result.store.stored.googleTasks.writeCalendarId, 'list');
+    expect(result.store.stored.googleTasks.readCalendarIds, isEmpty);
+    expect(find.text('등록할 할 일 목록'), findsOneWidget);
+    expect(find.text('가져올 할 일 목록'), findsOneWidget);
+    expect(find.byKey(const ValueKey('import-invited-checkbox')), findsNothing);
+    expect(find.byKey(const ValueKey('read-cal-category-list')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('read-cal-checkbox-list')));
+    await tester.pumpAndSettle();
+    expect(result.store.stored.googleTasks.readCalendarIds, ['list']);
+    final inbox = result.container.read(googleInboxProvider);
+    await inbox.stage(
+      'list',
+      const CalEvent(id: 't', title: '다음에 볼 책', description: '책 목록 확인'),
+      provider: CalendarProvider.googleTasks,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Google 일정·할 일 대기함'));
+    await tester.pumpAndSettle();
+    expect(find.text('Google 할 일 · 날짜 없음'), findsOneWidget);
+    expect(find.text('책 목록 확인'), findsOneWidget);
+    await tester.tap(find.text('카테고리 선택'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('일상').last);
+    await tester.pumpAndSettle();
+    final db = result.container.read(appDatabaseProvider);
+    final saved = (await db.select(db.todos).get()).single;
+    expect(saved.calendarProvider, CalendarProvider.googleTasks.wire);
+    expect(saved.category, 'daily');
+    expect(saved.dueAt, isNull);
+    expect(saved.description, '책 목록 확인');
+    expect(await inbox.list(), isEmpty);
+  });
+
+  testWidgets('Google Tasks 권한이 없으면 기존 캘린더 연결만 유지한다', (tester) async {
+    final result = await pump(
+      tester,
+      provider: CalendarProvider.googleTasks,
+      initialSettings: const CalendarSettings(connected: true),
+      listError: const CalendarGatewayException(
+        CalendarErrorKind.permanent,
+        status: 403,
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('connect-button')));
+    await tester.pumpAndSettle();
+    expect(result.store.stored.connected, isTrue);
+    expect(result.store.stored.googleTasks.connected, isFalse);
+    expect(find.textContaining('Tasks API'), findsOneWidget);
+  });
+
+  for (final size in [
+    const Size(320, 600),
+    const Size(430, 900),
+    const Size(1024, 768),
+    const Size(768, 1024),
+    const Size(760, 360),
+  ]) {
+    testWidgets('대기함에서 카테고리를 직접 선택한다 $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final result = await pump(
+        tester,
+        initialSettings: const CalendarSettings(connected: true),
+      );
+      final container = result.container;
+      final inbox = container.read(googleInboxProvider);
+      await inbox.stage(
+        'primary',
+        CalEvent(
+          id: 'g1',
+          title: '가져온 회의',
+          start: CalEventTime.at(DateTime(2026, 12, 10, 12)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: size.width < 400 || size.width > 800
+                ? AppTheme.mobileDark()
+                : AppTheme.mobileLight(),
+            home: const GoogleInboxScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('가져온 회의'), findsOneWidget);
+      await tester.ensureVisible(find.text('카테고리 선택'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('카테고리 선택'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('일상').last);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('분류할 일정이 없어요'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data)
+            .join(' / '),
+      );
+      final db = container.read(appDatabaseProvider);
+      final saved = await db.select(db.todos).get();
+      expect(saved.single.category, 'daily');
+      expect(saved.single.calendarEventId, 'g1');
+    });
+  }
+
+  testWidgets('Google 기본 캘린더의 실제 ID로 primary 별칭 표시와 해제', (tester) async {
+    const id = 'me@example.com';
+    final result = await pump(
+      tester,
+      initialSettings: const CalendarSettings(
+        connected: true,
+        readCalendarIds: ['primary', id],
+      ),
+      calendars: const [
+        CalendarInfo(
+          id: id,
+          summary: '내 캘린더',
+          primary: true,
+          accessRole: 'owner',
+        ),
+      ],
+    );
+    final check = find.byKey(
+      const ValueKey('read-cal-checkbox-me@example.com'),
+    );
+    expect(tester.widget<Checkbox>(check).value, isTrue);
+    final dropdown = find.byKey(const ValueKey('write-calendar-dropdown'));
+    expect(tester.widget<DropdownButton<String>>(dropdown).value, id);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(result.store.stored.readCalendarIds, isEmpty);
+  });
 
   group('3 상태', () {
     testWidgets('키 없음 — 연결 UI 없이 안내만', (tester) async {
@@ -273,18 +438,16 @@ void main() {
       expect(result.store.stored.readCalendarIds, contains('family'));
     });
 
-    testWidgets('카테고리 매핑 변경이 설정에 저장된다', (tester) async {
-      final result = await pump(
+    testWidgets('Google 일정은 자동 분류 대신 대기함에서 선택한다', (tester) async {
+      await pump(
         tester,
         initialSettings: const CalendarSettings(connected: true),
       );
-
-      await tester.tap(find.byKey(const ValueKey('read-cal-category-family')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('일상').last);
-      await tester.pumpAndSettle();
-
-      expect(result.store.stored.categoryMap['family'], 'daily');
+      expect(
+        find.byKey(const ValueKey('read-cal-category-family')),
+        findsNothing,
+      );
+      expect(find.text('Google 일정 대기함'), findsOneWidget);
     });
   });
 

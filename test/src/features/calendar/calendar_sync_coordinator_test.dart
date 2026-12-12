@@ -108,6 +108,14 @@ void main() {
     end: CalEventTime.at(DateTime.utc(2026, 8, 20, 11)),
   );
 
+  test('등록 직후 전송은 읽기 캘린더를 가져오지 않는다', () async {
+    gateway.seedEvent(cal, remote());
+    final result = await coordinator.pushPending();
+    expect(result.skipped, isFalse);
+    expect(gateway.callCount(CalendarOp.listChanges), 0);
+    expect(settings.lastSyncedAt, isNull);
+  });
+
   group('실행 조건', () {
     test('연동이 꺼져 있으면 아무것도 하지 않는다', () async {
       settings = settings.copyWith(connected: false);

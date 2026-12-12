@@ -466,6 +466,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     // Google Calendar 자동 동기화 — 앱 시작·포그라운드 복귀·5분 주기.
     // 연동이 꺼져 있거나 OAuth 키가 없으면 scheduler 자체가 null 이라 아무 일도 없다.
     ref.watch(calendarSyncSchedulerProvider)?.start();
+    ref.watch(recurrenceMaterializerProvider);
 
     // v1.2 — 활성 카테고리 stream 에 따라 destinations 동적 build (보관 카테고리 제외).
     // loading / error 시 fallback 으로 builtin 5종 기준의 default 사용.

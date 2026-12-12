@@ -19,7 +19,7 @@ class CalendarConnection {
   const CalendarConnection({
     this.connected = false,
     this.writeCalendarId = 'primary',
-    this.readCalendarIds = const ['primary'],
+    this.readCalendarIds = const [],
     this.categoryMap = const {},
     this.syncTokens = const {},
     this.lastSyncedAt,
@@ -82,7 +82,7 @@ class CalendarSettings {
   const CalendarSettings({
     this.connected = false,
     this.writeCalendarId = 'primary',
-    this.readCalendarIds = const ['primary'],
+    this.readCalendarIds = const [],
     this.categoryMap = const {},
     this.defaultCategoryId = '',
     this.importInvited = false,
@@ -91,6 +91,7 @@ class CalendarSettings {
     this.lastSyncedAt,
     this.defaultAddToCalendar = false,
     this.microsoft = CalendarConnection.microsoftDefaults,
+    this.googleTasks = const CalendarConnection(writeCalendarId: ''),
     this.defaultProvider = CalendarProvider.google,
   });
 
@@ -104,6 +105,7 @@ class CalendarSettings {
 
   // --- Microsoft 365 ------------------------------------------------------
   final CalendarConnection microsoft;
+  final CalendarConnection googleTasks;
 
   // --- 공용 ---------------------------------------------------------------
   final String defaultCategoryId;
@@ -123,14 +125,20 @@ class CalendarSettings {
   );
 
   /// provider 한쪽의 연동 상태. provider 중립 코드는 이것만 본다.
-  CalendarConnection viewFor(CalendarProvider provider) =>
-      provider == CalendarProvider.microsoft ? microsoft : google;
+  CalendarConnection viewFor(CalendarProvider provider) => switch (provider) {
+    CalendarProvider.microsoft => microsoft,
+    CalendarProvider.googleTasks => googleTasks,
+    CalendarProvider.google => google,
+  };
 
   /// provider 한쪽의 연동 상태를 갈아끼운 새 설정.
   CalendarSettings withConnection(
     CalendarProvider provider,
     CalendarConnection connection,
   ) {
+    if (provider == CalendarProvider.googleTasks) {
+      return copyWith(googleTasks: connection);
+    }
     if (provider == CalendarProvider.microsoft) {
       return copyWith(microsoft: connection);
     }
@@ -146,18 +154,26 @@ class CalendarSettings {
   }
 
   /// 한 곳이라도 연결돼 있는가. 캘린더 데코레이터를 끼울지의 판단 기준이다.
-  bool get anyConnected => connected || microsoft.connected;
+  bool get anyConnected =>
+      connected || microsoft.connected || googleTasks.connected;
 
   /// 새 이벤트를 만들 대상 — (서비스, 쓰기 캘린더). 아무 데도 연결 안 됐으면 null.
   ///
   /// 기본 서비스가 연결돼 있지 않은데 다른 쪽이 연결돼 있으면 그쪽으로 떨어진다.
   /// 그렇게 하지 않으면 "연결은 했는데 할 일이 캘린더에 안 올라간다" 가 된다.
-  ({CalendarProvider provider, String calendarId})? creationTarget() {
+  ({CalendarProvider provider, String calendarId})? creationTarget({
+    CalendarProvider? preferred,
+  }) {
     for (final candidate in [
       defaultProvider,
       ...CalendarProvider.values.where((p) => p != defaultProvider),
     ]) {
+      if (preferred != null && candidate != preferred) continue;
       final view = viewFor(candidate);
+      if (candidate == CalendarProvider.googleTasks &&
+          view.writeCalendarId.isEmpty) {
+        continue;
+      }
       if (view.connected) {
         return (provider: candidate, calendarId: view.writeCalendarId);
       }
@@ -180,6 +196,7 @@ class CalendarSettings {
     bool clearLastSyncedAt = false,
     bool? defaultAddToCalendar,
     CalendarConnection? microsoft,
+    CalendarConnection? googleTasks,
     CalendarProvider? defaultProvider,
   }) {
     return CalendarSettings(
@@ -196,6 +213,7 @@ class CalendarSettings {
           : (lastSyncedAt ?? this.lastSyncedAt),
       defaultAddToCalendar: defaultAddToCalendar ?? this.defaultAddToCalendar,
       microsoft: microsoft ?? this.microsoft,
+      googleTasks: googleTasks ?? this.googleTasks,
       defaultProvider: defaultProvider ?? this.defaultProvider,
     );
   }
@@ -255,9 +273,11 @@ class SharedPrefsCalendarSettingsPreference
 
   /// 서비스별 토큰 저장 키.
   static String _syncTokensKeyFor(CalendarProvider provider) =>
-      provider == CalendarProvider.microsoft
-      ? _msSyncTokensKey
-      : _syncTokensKey;
+      switch (provider) {
+        CalendarProvider.google => _syncTokensKey,
+        CalendarProvider.microsoft => _msSyncTokensKey,
+        CalendarProvider.googleTasks => 'gtasks.syncTokens',
+      };
 
   @override
   Future<CalendarSettings> load() async {
@@ -267,7 +287,7 @@ class SharedPrefsCalendarSettingsPreference
       writeCalendarId: prefs.getString(_writeCalendarIdKey) ?? 'primary',
       readCalendarIds:
           _decodeStringSet(prefs.getString(_readCalendarIdsKey))?.toList() ??
-          const ['primary'],
+          const [],
       categoryMap:
           _decodeStringMap(prefs.getString(_categoryMapKey)) ?? const {},
       defaultCategoryId: prefs.getString(_defaultCategoryIdKey) ?? '',
@@ -278,6 +298,16 @@ class SharedPrefsCalendarSettingsPreference
       defaultAddToCalendar: prefs.getBool(_defaultAddToCalendarKey) ?? false,
       defaultProvider: CalendarProvider.fromWire(
         prefs.getString(_defaultProviderKey),
+      ),
+      googleTasks: CalendarConnection(
+        connected: prefs.getBool('gtasks.connected') ?? false,
+        writeCalendarId: prefs.getString('gtasks.writeListId') ?? '',
+        readCalendarIds:
+            _decodeStringSet(prefs.getString('gtasks.readListIds'))?.toList() ??
+            const [],
+        syncTokens:
+            _decodeStringMap(prefs.getString('gtasks.syncTokens')) ?? const {},
+        lastSyncedAt: _decodeDateTime(prefs.getString('gtasks.lastSyncedAt')),
       ),
       microsoft: CalendarConnection(
         connected: prefs.getBool(_msConnectedKey) ?? false,
@@ -317,6 +347,15 @@ class SharedPrefsCalendarSettingsPreference
     );
     await prefs.setString(_defaultProviderKey, settings.defaultProvider.wire);
 
+    final tasks = settings.googleTasks;
+    await prefs.setBool('gtasks.connected', tasks.connected);
+    await prefs.setString('gtasks.writeListId', tasks.writeCalendarId);
+    await prefs.setString(
+      'gtasks.readListIds',
+      jsonEncode(tasks.readCalendarIds.toSet().toList()),
+    );
+    await prefs.setString('gtasks.syncTokens', jsonEncode(tasks.syncTokens));
+    await _writeDate(prefs, 'gtasks.lastSyncedAt', tasks.lastSyncedAt);
     final ms = settings.microsoft;
     await prefs.setBool(_msConnectedKey, ms.connected);
     await prefs.setString(_msWriteCalendarIdKey, ms.writeCalendarId);
@@ -420,7 +459,7 @@ final calendarSettingsPreferenceProvider = Provider<CalendarSettingsPreference>(
 /// 캘린더 연동 설정의 전역 상태.
 ///
 /// 저장된 값은 앱 시작 직후 비동기로 복원된다. 복원 전 기본값은 [CalendarSettings] 의
-/// 기본 생성자 값(미연결 · 쓰기/읽기 캘린더 `primary` · autoSync 켜짐). 복원이 끝나기
+/// 기본 생성자 값(미연결 · 쓰기 `primary` · 가져오기 꺼짐 · autoSync 켜짐). 복원이 끝나기
 /// 전에 사용자가 직접 값을 바꿨다면 그 선택이 우선한다 (저장값이 덮어쓰지 않음).
 class CalendarSettingsNotifier extends Notifier<CalendarSettings> {
   /// 저장값 복원이 끝나는 Future. 테스트 / 초기화 대기용.

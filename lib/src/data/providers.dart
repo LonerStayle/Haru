@@ -58,6 +58,7 @@ final todoRepositoryProvider = Provider<TodoRepository>((ref) {
     inner: base,
     ops: db.calendarOpsDao,
     settings: () => ref.read(calendarSettingsProvider),
+    now: ref.watch(nowProvider),
   );
 });
 

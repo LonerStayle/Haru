@@ -1,3 +1,5 @@
+import 'dart:ui' show Color;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:googleapis/calendar/v3.dart' as gcal;
@@ -15,7 +17,27 @@ import 'google_auth_service.dart';
 ///
 /// 스코프는 기존 `calendar.events` 로 충분하다 (읽기 포함) — 재동의가 필요 없다.
 class GoogleEventsService {
-  const GoogleEventsService(this._auth);
+  GoogleEventsService(this._auth);
+
+  Map<String, Color>? _palette;
+
+  Future<Map<String, Color>> _eventColors(gcal.CalendarApi api) async {
+    if (_palette != null) return _palette!;
+    try {
+      final definitions = (await api.colors.get()).event;
+      final colors = <String, Color>{};
+      definitions?.forEach((id, definition) {
+        final hex = definition.background?.replaceFirst('#', '');
+        if (hex == null || hex.length != 6) return;
+        final rgb = int.tryParse(hex, radix: 16);
+        if (rgb != null) colors[id] = Color(0xff000000 | rgb);
+      });
+      return _palette = colors;
+    } catch (_) {
+      // 색상표만 실패해도 일정은 표시한다.
+      return const {};
+    }
+  }
 
   final CalendarAuth _auth;
 
@@ -44,9 +66,11 @@ class GoogleEventsService {
         orderBy: 'startTime',
         maxResults: 2500,
       );
-      return [
-        for (final e in events.items ?? const <gcal.Event>[]) ?toEntry(e),
-      ];
+      final items = events.items ?? const <gcal.Event>[];
+      final colors = items.any((e) => e.colorId != null)
+          ? await _eventColors(api)
+          : const <String, Color>{};
+      return [for (final e in items) ?toEntry(e, colors: colors)];
     } catch (e) {
       debugPrint('[calendar] 구글 이벤트 조회 실패 (로컬만 표시): $e');
       return const [];
@@ -61,7 +85,10 @@ class GoogleEventsService {
   /// 종일 이벤트의 `end.date` 는 **exclusive** 라 하루를 빼야 화면의 마지막 날이
   /// 맞는다 (8/10~8/12 종일이면 구글은 end.date = 8/13 으로 준다).
   @visibleForTesting
-  static GoogleEventEntry? toEntry(gcal.Event event) {
+  static GoogleEventEntry? toEntry(
+    gcal.Event event, {
+    Map<String, Color> colors = const {},
+  }) {
     final id = event.id;
     if (id == null) return null;
     // 취소된 인스턴스는 목록에 남아 있을 수 있다 — 그리면 유령이 된다.
@@ -84,6 +111,7 @@ class GoogleEventsService {
     return GoogleEventEntry(
       id: id,
       recurringEventId: event.recurringEventId,
+      googleColor: colors[event.colorId],
       title: (event.summary ?? '').trim().isEmpty
           ? '(제목 없음)'
           : event.summary!.trim(),

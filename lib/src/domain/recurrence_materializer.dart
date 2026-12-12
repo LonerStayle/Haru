@@ -47,11 +47,52 @@ class RecurrenceMaterializer {
         anchor,
         until,
         maxCount: maxPerSeries,
+        // Keep the original anchor for month-end and interval rules but
+        // never turn years of past calendar events into overdue work.
+        from: m.isFromCalendar ? _dateOnly(m.createdAt) : null,
       );
       for (final date in dates) {
         if (existing.contains(date)) continue;
         out.add(_instanceFor(m, date, instanceId(seriesId, date), now));
       }
+    }
+    return out;
+  }
+
+  /// 미완료 회차가 없을 때만 다음 한 건을 앞당겨 만든다.
+  /// 완료 이력과 달력에서 미리 처리한 회차는 그대로 둔다.
+  static List<Todo> nextPending(List<Todo> all, DateTime now) {
+    final today = _dateOnly(now);
+    final open = <String>{};
+    final instances = <String, Todo>{};
+    for (final t in all) {
+      final sid = t.seriesId;
+      if (t.isSeriesMaster || sid == null) continue;
+      instances[t.id] = t;
+      final due = t.dueAt;
+      if (due != null) instances[instanceId(sid, due)] = t;
+      if (!t.isDone && (due == null || !_dateOnly(due).isAfter(today))) {
+        open.add(sid);
+      }
+    }
+    final out = <Todo>[];
+    for (final master in activeMasters(all)) {
+      final sid = master.seriesId;
+      final rule = master.recurrence;
+      final anchor = master.dueAt;
+      if (sid == null || open.contains(sid) || anchor == null || rule == null) {
+        continue;
+      }
+      var day = rule.nextOccurrence(
+        DateTime(today.year, today.month, today.day - 1),
+        anchor,
+      );
+      while (instances[instanceId(sid, day)]?.isDone == true) {
+        day = rule.nextOccurrence(day, anchor);
+      }
+      if (instances.containsKey(instanceId(sid, day))) continue;
+      final next = materializeOne(master, day, now);
+      if (next != null) out.add(next);
     }
     return out;
   }
@@ -124,8 +165,14 @@ class RecurrenceMaterializer {
       if (t.isSeriesMaster) continue;
       final sid = t.seriesId;
       final due = t.dueAt;
-      if (sid == null || due == null) continue;
-      (map[sid] ??= <DateTime>{}).add(_dateOnly(due));
+      if (sid == null) continue;
+      final dates = map[sid] ??= <DateTime>{};
+      // 이동한 회차도 원래 발생일을 점유한다. 다시 생성하면 편집 내용이 사라진다.
+      if (t.id.startsWith('$sid#')) {
+        final original = DateTime.tryParse(t.id.substring(sid.length + 1));
+        if (original != null) dates.add(_dateOnly(original));
+      }
+      if (due != null) dates.add(_dateOnly(due));
     }
     return map;
   }

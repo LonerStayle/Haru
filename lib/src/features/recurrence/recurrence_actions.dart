@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/recurrence_materializer.dart';
 import '../../domain/todo.dart';
+import '../calendar/calendar_event.dart';
 import '../outline/tree_providers.dart';
 import '../todo_actions/todo_actions_controller.dart';
 
@@ -26,13 +27,18 @@ Future<bool> confirmStopRecurrence(
     }
     return false;
   }
+  final keepGoogle =
+      master.calendarEventId != null &&
+      CalendarProvider.fromWire(master.calendarProvider) ==
+          CalendarProvider.google;
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: const Text('반복 중지'),
       content: Text(
         '"${master.title}" 의 반복을 멈출까요?\n'
-        '앞으로 새 항목은 생기지 않아요. 이미 만들어진 항목은 그대로 남아요.',
+        '앞으로 새 항목은 생기지 않아요. 이미 만들어진 항목은 그대로 남아요.'
+        '${keepGoogle ? "\nGoogle 캘린더의 반복 일정은 유지돼요." : ""}',
       ),
       actions: [
         TextButton(
@@ -47,7 +53,7 @@ Future<bool> confirmStopRecurrence(
     ),
   );
   if (ok == true) {
-    await ref.read(todoActionsProvider).delete(master);
+    await ref.read(todoActionsProvider).stopRecurrence(master);
     return true;
   }
   return false;

@@ -231,6 +231,10 @@ class FakeCalendarGateway implements CalendarGateway {
   /// 실제 API 의 `timeMin` 은 "이벤트 **종료** 시각이 timeMin 이후" 를 뜻한다.
   bool _withinTimeMin(CalEvent event, DateTime? timeMin) {
     if (timeMin == null) return true;
+    // A live recurring series can start years before the requested window.
+    if (event.recurrence case final recurrence?) {
+      return recurrence.until == null || !recurrence.until!.isBefore(timeMin);
+    }
     final end = event.end?.value ?? event.start?.value;
     // 시각을 모르는 이벤트(tombstone 등)는 거르지 않는다 — 삭제를 놓치면 안 된다.
     if (end == null) return true;

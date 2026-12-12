@@ -8,13 +8,25 @@ import 'package:solo_todo/src/domain/category.dart';
 import 'package:solo_todo/src/domain/group.dart';
 import 'package:solo_todo/src/domain/todo.dart';
 import 'package:solo_todo/src/features/add_todo/add_todo_sheet.dart';
+import 'package:solo_todo/src/features/calendar/calendar_event.dart';
+import 'package:solo_todo/src/features/calendar/calendar_settings.dart';
 import 'package:solo_todo/src/features/category/categories_controller.dart';
 import 'package:solo_todo/src/features/category/groups_controller.dart';
+
+class _Connected extends CalendarSettingsNotifier {
+  @override
+  CalendarSettings build() => const CalendarSettings(
+    connected: true,
+    defaultAddToCalendar: true,
+    googleTasks: CalendarConnection(connected: true, writeCalendarId: 'list'),
+  );
+}
 
 void main() {
   Future<List<AddTodoSubmission>> mount(
     WidgetTester tester, {
     Category initial = Category.daily,
+    bool tasks = false,
     DateTime? initialDueAt,
     bool initialAllDay = true,
     DateTime? fixedNow,
@@ -29,6 +41,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          if (tasks) calendarSettingsProvider.overrideWith(_Connected.new),
           // v1.2 — AddTodoSheet 가 categoriesProvider 를 watch (동적 카테고리 칩).
           categoriesProvider.overrideWith(
             (_) => Stream.value(Category.builtinSeeds),
@@ -37,7 +50,7 @@ void main() {
           groupsProvider.overrideWith((_) => Stream.value(<Group>[])),
         ],
         child: MaterialApp(
-          theme: AppTheme.mobileLight(),
+          theme: tasks ? AppTheme.mobileDark() : AppTheme.mobileLight(),
           home: Scaffold(
             body: SingleChildScrollView(
               child: AddTodoSheet(
@@ -56,6 +69,103 @@ void main() {
     await tester.pump(); // categoriesProvider stream emit 흡수
     return submissions;
   }
+
+  for (final dated in [false, true]) {
+    testWidgets('등록 위치를 한 곳만 선택한다. 날짜 지정 $dated', (tester) async {
+      final submitted = await mount(
+        tester,
+        tasks: true,
+        initialDueAt: dated ? DateTime(2026, 12, 19) : null,
+      );
+      await tester.binding.setSurfaceSize(const Size(320, 700));
+      await tester.enterText(
+        find.byKey(const ValueKey('add-todo-title')),
+        '할 일',
+      );
+      await tester.tap(find.byKey(const ValueKey('add-todo-more')));
+      await tester.pumpAndSettle();
+      final google = find.byKey(const ValueKey('register-google'));
+      final tasks = find.byKey(const ValueKey('register-google_tasks'));
+      await tester.ensureVisible(tasks);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(google).selected, dated);
+      await tester.tap(tasks);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(tasks).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(google).selected, isFalse);
+      final submit = find.widgetWithText(FilledButton, '추가');
+      await tester.ensureVisible(submit);
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(submitted.single.addToCalendar, isTrue);
+      expect(submitted.single.destination, CalendarProvider.googleTasks);
+    });
+  }
+
+  testWidgets('기존 항목에서 날짜만 추가하면 이전의 등록 기본값을 따르지 않는다', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final edited = <bool?>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          calendarSettingsProvider.overrideWith(_Connected.new),
+          categoriesProvider.overrideWith(
+            (_) => Stream.value(Category.builtinSeeds),
+          ),
+          groupsProvider.overrideWith((_) => Stream.value(<Group>[])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.mobileLight(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AddTodoSheet(
+                initialTodo: Todo.create(
+                  title: '개인 메모',
+                  category: Category.daily,
+                ),
+                onSubmit: (_) => fail('편집 시 새 항목을 만들지 않는다'),
+                onEdit: (updated, register, destination) {
+                  expect(updated.dueAt, isNotNull);
+                  expect(destination, isNull);
+                  edited.add(register);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('quick-due-today')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '저장'));
+    await tester.pumpAndSettle();
+    expect(edited, [false]);
+  });
+
+  testWidgets('Google 할 일 선택 뒤 매월 반복을 켜면 자동으로 일정을 등록하지 않는다', (tester) async {
+    final submitted = await mount(
+      tester,
+      tasks: true,
+      initialDueAt: DateTime(2026, 12, 19),
+    );
+    await tester.enterText(find.byKey(const ValueKey('add-todo-title')), '월간');
+    await tester.tap(find.byKey(const ValueKey('add-todo-more')));
+    await tester.pumpAndSettle();
+    final tasks = find.byKey(const ValueKey('register-google_tasks'));
+    await tester.tap(tasks);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('매월'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(tasks).onSelected, isNull);
+    expect(find.textContaining('반복은 Google 일정'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '추가'));
+    await tester.pumpAndSettle();
+    expect(submitted.single.addToCalendar, isFalse);
+    expect(submitted.single.recurrence, isNotNull);
+  });
 
   testWidgets('title 비어 있으면 "추가" 비활성, 입력 후 활성화', (tester) async {
     final submissions = await mount(tester);

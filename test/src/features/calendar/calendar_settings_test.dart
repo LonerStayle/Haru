@@ -78,14 +78,14 @@ void main() {
   }
 
   group('CalendarSettingsNotifier', () {
-    test('저장된 값이 없으면 기본값(쓰기=primary, 읽기=[primary], autoSync=true)', () async {
+    test('저장된 값이 없으면 기본값(쓰기=primary, 읽기=[], autoSync=true)', () async {
       final container = containerWith(_FakeStore());
 
       // 복원 전 초기값도 이미 기본값이다 (build() 가 동기로 반환).
       final initial = container.read(calendarSettingsProvider);
       expect(initial.connected, isFalse);
       expect(initial.writeCalendarId, 'primary');
-      expect(initial.readCalendarIds, ['primary']);
+      expect(initial.readCalendarIds, isEmpty);
       expect(initial.categoryMap, isEmpty);
       expect(initial.defaultCategoryId, isEmpty);
       expect(initial.importInvited, isFalse);
@@ -229,7 +229,7 @@ void main() {
 
       expect(loaded.connected, isFalse);
       expect(loaded.writeCalendarId, 'primary');
-      expect(loaded.readCalendarIds, ['primary']);
+      expect(loaded.readCalendarIds, isEmpty);
       expect(loaded.categoryMap, isEmpty);
       expect(loaded.defaultCategoryId, isEmpty);
       expect(loaded.importInvited, isFalse);
@@ -318,7 +318,7 @@ void main() {
       // load() 는 어떤 경우에도 throw 하지 않는다.
       final loaded = await preference.load();
 
-      expect(loaded.readCalendarIds, ['primary']);
+      expect(loaded.readCalendarIds, isEmpty);
       expect(loaded.categoryMap, isEmpty);
       expect(loaded.syncTokens, isEmpty);
       expect(loaded.lastSyncedAt, isNull);
@@ -332,7 +332,7 @@ void main() {
 
       final loaded = await preference.load();
 
-      expect(loaded.readCalendarIds, ['primary']);
+      expect(loaded.readCalendarIds, isEmpty);
       expect(loaded.categoryMap, isEmpty);
     });
   });

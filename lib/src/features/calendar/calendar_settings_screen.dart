@@ -14,6 +14,9 @@ import 'calendar_settings.dart';
 import 'calendar_sync_scheduler.dart' show CalendarSyncNowFailed;
 import 'google_auth_service.dart';
 import 'google_calendar_gateway.dart';
+import 'google_inbox.dart';
+import 'google_inbox_screen.dart';
+import 'google_tasks_gateway.dart';
 import 'microsoft_auth_service.dart';
 import 'microsoft_graph_gateway.dart';
 
@@ -28,6 +31,12 @@ final calendarGatewayProvider = Provider<CalendarGateway?>((ref) {
   return auth == null ? null : GoogleCalendarGateway(auth);
 });
 
+/// Calendar 권한과 별도로 동의한 Google Tasks를 사용한다.
+final googleTasksGatewayProvider = Provider<CalendarGateway?>((ref) {
+  final auth = ref.watch(googleTasksAuthProvider);
+  return auth == null ? null : GoogleTasksGateway(auth);
+});
+
 /// Microsoft Graph 게이트웨이. Azure 클라이언트 ID 가 없으면 null.
 final microsoftGatewayProvider = Provider<CalendarGateway?>((ref) {
   final auth = ref.watch(microsoftAuthProvider);
@@ -39,9 +48,11 @@ final gatewayForProvider = Provider.family<CalendarGateway?, CalendarProvider>((
   ref,
   provider,
 ) {
-  return provider == CalendarProvider.microsoft
-      ? ref.watch(microsoftGatewayProvider)
-      : ref.watch(calendarGatewayProvider);
+  return switch (provider) {
+    CalendarProvider.microsoft => ref.watch(microsoftGatewayProvider),
+    CalendarProvider.googleTasks => ref.watch(googleTasksGatewayProvider),
+    CalendarProvider.google => ref.watch(calendarGatewayProvider),
+  };
 });
 
 /// provider 로 인증 고르기 (연결 / 연결 해제 버튼용).
@@ -49,9 +60,11 @@ final authForProvider = Provider.family<CalendarAuth?, CalendarProvider>((
   ref,
   provider,
 ) {
-  return provider == CalendarProvider.microsoft
-      ? ref.watch(microsoftAuthProvider)
-      : ref.watch(calendarAuthProvider);
+  return switch (provider) {
+    CalendarProvider.microsoft => ref.watch(microsoftAuthProvider),
+    CalendarProvider.googleTasks => ref.watch(googleTasksAuthProvider),
+    CalendarProvider.google => ref.watch(calendarAuthProvider),
+  };
 });
 
 /// 그 서비스의 연동을 사용자에게 노출할지 (OAuth 키가 빌드에 있는가).
@@ -141,6 +154,14 @@ class _CalendarSettingsScreenState
   int _connectAttempt = 0;
 
   CalendarProvider get _provider => widget.provider;
+  bool get _tasks => _provider == CalendarProvider.googleTasks;
+
+  // The mobile SDK signs out the entire Google account, including other scopes.
+  bool _canSignOut(CalendarAuth auth) {
+    if (auth is! MobileCalendarAuth) return true;
+    final settings = ref.read(calendarSettingsProvider);
+    return _tasks ? !settings.connected : !settings.googleTasks.connected;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -177,11 +198,29 @@ class _CalendarSettingsScreenState
     final attempt = ++_connectAttempt;
     setState(() => _connectBusy = true);
 
+    final canSignOut = _canSignOut(auth);
+    final tasksGateway = _tasks
+        ? ref.read(gatewayForProvider(_provider))
+        : null;
+    List<CalendarInfo> lists = const [];
+    String? error;
     http.Client? client;
     try {
       client = await auth.authedClient();
-    } catch (_) {
-      client = null;
+      if (client != null &&
+          tasksGateway != null &&
+          attempt == _connectAttempt) {
+        lists = await tasksGateway.listCalendars();
+        if (lists.isEmpty) error = 'Google Tasks에 할 일 목록을 먼저 만들어 주세요.';
+      }
+    } catch (e) {
+      if (_tasks && client != null) {
+        error = e is CalendarGatewayException && e.status == 403
+            ? 'Google Tasks 권한과 Google Cloud 프로젝트의 Tasks API 사용 설정을 확인해 주세요.'
+            : 'Google 할 일 목록을 불러오지 못했어요. 연결을 확인하고 다시 시도해 주세요.';
+      } else {
+        client = null;
+      }
     } finally {
       client?.close();
     }
@@ -189,25 +228,42 @@ class _CalendarSettingsScreenState
     // 사용자가 기다리다 취소했다 — 늦게 온 결과는 버린다. 그사이 브라우저에서 로그인을
     // 마쳤다면 토큰만 저장되고 화면은 미연결로 남는 어긋남이 생기므로 로그아웃해 맞춘다.
     if (attempt != _connectAttempt) {
-      if (client != null) await auth.signOut();
+      if (client != null &&
+          canSignOut &&
+          _connectAttempt == attempt + 1 &&
+          mounted &&
+          !ref.read(calendarSettingsProvider).viewFor(_provider).connected) {
+        await auth.signOut();
+      }
       return;
     }
     if (!mounted) return;
-    if (client == null) {
+    if (client == null || error != null || (_tasks && lists.isEmpty)) {
       setState(() => _connectBusy = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${_provider.label} 계정 연결이 취소됐거나 실패했어요.'),
+          content: Text(error ?? '${_provider.label} 계정 연결이 취소됐거나 실패했어요.'),
           behavior: SnackBarBehavior.floating,
         ),
       );
       return;
     }
 
-    await ref
-        .read(calendarSettingsProvider.notifier)
-        .updateConnection(_provider, (c) => c.copyWith(connected: true));
-    await _seedDefaultCalendar();
+    await ref.read(calendarSettingsProvider.notifier).updateConnection(
+      _provider,
+      (c) {
+        if (!_tasks) return c.copyWith(connected: true);
+        final ids = lists.map((list) => list.id).toSet();
+        return c.copyWith(
+          connected: true,
+          writeCalendarId: ids.contains(c.writeCalendarId)
+              ? c.writeCalendarId
+              : lists.first.id,
+          readCalendarIds: c.readCalendarIds.where(ids.contains).toList(),
+        );
+      },
+    );
+    if (_provider == CalendarProvider.microsoft) await _seedDefaultCalendar();
     if (mounted) setState(() => _connectBusy = false);
   }
 
@@ -272,11 +328,18 @@ class _CalendarSettingsScreenState
             key: const ValueKey('disconnect-confirm'),
             title: Text('${_provider.label} 연결을 해제할까요?'),
             content: Text(
-              pending > 0
-                  ? '아직 캘린더에 반영되지 않은 변경이 있어요(대기 $pending건).\n'
-                        '해제하면 이 서비스로 보낼 변경은 버려져요. 할 일 자체는 그대로 남아요.'
-                  : '할 일은 그대로 남고, 캘린더와 주고받기만 멈춰요.\n'
-                        '다시 연결하면 캘린더 선택과 카테고리 연결이 돌아와요.',
+              (_tasks
+                      ? '이 기기의 대기함에서 Google 할 일이 비워져요.\n'
+                      : _provider == CalendarProvider.google
+                      ? '이 기기의 Google 일정 대기함이 비워져요.\n'
+                      : '') +
+                  (pending > 0
+                      ? '아직 캘린더에 반영되지 않은 변경이 있어요(대기 $pending건).\n'
+                            '해제하면 이 서비스로 보낼 변경은 버려져요. 할 일 자체는 그대로 남아요.'
+                      : _tasks
+                      ? '하루와 Google에 저장된 할 일은 그대로 남아요.'
+                      : '할 일은 그대로 남고, 캘린더와 주고받기만 멈춰요.\n'
+                            '다시 연결하면 캘린더 선택이 돌아와요.'),
             ),
             actions: [
               TextButton(
@@ -298,7 +361,7 @@ class _CalendarSettingsScreenState
     if (ok && mounted) await _disconnect();
   }
 
-  /// 연결 해제 — [CalendarAuth.signOut] 호출 후 연결 관련 상태만 정리한다.
+  /// 늦은 동기화 응답이 대기함을 다시 채우지 않도록 연결 상태부터 갱신한다.
   /// 쓰기/읽기 캘린더 선택과 카테고리 매핑은 그대로 보존된다 (재연결 시 복원).
   /// 캘린더 이벤트와 todo 의 calendarEventId 링크는 이 화면이 건드리지 않는다.
   ///
@@ -309,12 +372,12 @@ class _CalendarSettingsScreenState
     if (_connectBusy) return;
     setState(() => _connectBusy = true);
     try {
-      await ref.read(authForProvider(_provider))?.signOut();
-      await ref
-          .read(appDatabaseProvider)
-          .calendarOpsDao
-          .clearProvider(_provider);
-    } finally {
+      final auth = ref.read(authForProvider(_provider));
+      final signOut = auth != null && _canSignOut(auth);
+      final ops = ref.read(appDatabaseProvider).calendarOpsDao;
+      final inbox = _provider == CalendarProvider.microsoft
+          ? null
+          : ref.read(googleInboxProvider);
       await ref
           .read(calendarSettingsProvider.notifier)
           .updateConnection(
@@ -325,6 +388,12 @@ class _CalendarSettingsScreenState
               clearLastSyncedAt: true,
             ),
           );
+      await Future.wait([
+        if (signOut) auth.signOut(),
+        ops.clearProvider(_provider),
+        if (inbox != null) inbox.clear(provider: _provider),
+      ]);
+    } finally {
       if (mounted) setState(() => _connectBusy = false);
     }
   }
@@ -394,6 +463,7 @@ class _CalendarSettingsScreenState
         const SizedBox(height: AppTokens.space16),
         const Divider(height: AppTokens.hairline),
         const SizedBox(height: AppTokens.space16),
+        if (_provider != CalendarProvider.microsoft) const GoogleInboxLink(),
         calendarsAsync.when(
           data: (calendars) =>
               _calendarSections(theme, scheme, settings, calendars, categories),
@@ -402,6 +472,7 @@ class _CalendarSettingsScreenState
             child: Center(child: CircularProgressIndicator()),
           ),
           error: (err, _) => _CalendarListError(
+            tasks: _tasks,
             theme: theme,
             authRequired:
                 err is CalendarGatewayException &&
@@ -478,23 +549,38 @@ class _CalendarSettingsScreenState
     final view = settings.viewFor(_provider);
     // 읽기 전용 캘린더(공휴일 등)는 쓰기 대상에서 제외.
     final writable = calendars.where((c) => c.canWrite).toList();
-    final writeValue = writable.any((c) => c.id == view.writeCalendarId)
-        ? view.writeCalendarId
-        : null;
+    final writeValue = writable
+        .where(
+          (c) =>
+              c.id == view.writeCalendarId ||
+              (_provider == CalendarProvider.google &&
+                  c.primary &&
+                  view.writeCalendarId == 'primary'),
+        )
+        .firstOrNull
+        ?.id;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '할 일을 등록할 캘린더',
+          _tasks ? '등록할 할 일 목록' : '할 일을 등록할 캘린더',
           style: theme.textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w700,
           ),
         ),
         const SizedBox(height: AppTokens.space8),
+        if (_provider == CalendarProvider.google)
+          const Text(
+            '여기서는 Google 일정으로 등록해요. 할 일로 등록하려면 설정에서 Google Tasks를 연결하세요. 생일 등록은 지원하지 않아요.',
+          ),
+        if (_tasks)
+          const Text(
+            '제목, 메모, 날짜, 완료 상태를 동기화해요. 시각은 하루에만 저장되고 반복은 Google 일정으로 등록할 수 있어요.',
+          ),
         if (writable.isEmpty)
           Text(
-            '쓰기 가능한 캘린더가 없어요.',
+            _tasks ? '등록할 할 일 목록이 없어요.' : '쓰기 가능한 캘린더가 없어요.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurface.withValues(alpha: 0.6),
             ),
@@ -504,10 +590,13 @@ class _CalendarSettingsScreenState
             key: const ValueKey('write-calendar-dropdown'),
             isExpanded: true,
             value: writeValue,
-            hint: const Text('캘린더 선택'),
+            hint: Text(_tasks ? '할 일 목록 선택' : '캘린더 선택'),
             items: [
               for (final c in writable)
-                DropdownMenuItem(value: c.id, child: Text(c.summary)),
+                DropdownMenuItem(
+                  value: c.id,
+                  child: Text(c.summary, overflow: TextOverflow.ellipsis),
+                ),
             ],
             onChanged: (id) {
               if (id == null) return;
@@ -521,13 +610,19 @@ class _CalendarSettingsScreenState
           ),
         const SizedBox(height: AppTokens.space20),
         Text(
-          '가져올 캘린더',
+          _tasks ? '가져올 할 일 목록' : '가져올 캘린더',
           style: theme.textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w700,
           ),
         ),
         const SizedBox(height: AppTokens.space4),
-        if (calendars.isEmpty)
+        if (_provider == CalendarProvider.google)
+          const Text('선택한 캘린더의 새 일정은 대기함에 모여요. 등록만 하려면 모두 해제하세요.'),
+        if (_tasks)
+          const Text(
+            '선택한 목록의 미완료 할 일을 대기함에 모아요. 이미 연결한 할 일은 목록 선택과 관계없이 동기화해요.',
+          ),
+        if (!_tasks && calendars.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: AppTokens.space8),
             child: Text(
@@ -565,7 +660,7 @@ class _CalendarSettingsScreenState
         children: [
           Expanded(
             child: Text(
-              '새 할 일을 올릴 캘린더',
+              settings.googleTasks.connected ? '기본 등록 위치' : '새 할 일을 올릴 캘린더',
               style: theme.textTheme.labelLarge?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
@@ -573,7 +668,7 @@ class _CalendarSettingsScreenState
           ),
           DropdownButton<CalendarProvider>(
             key: const ValueKey('default-provider-dropdown'),
-            value: settings.defaultProvider,
+            value: settings.creationTarget()?.provider,
             items: [
               for (final p in connected)
                 DropdownMenuItem(value: p, child: Text(p.label)),
@@ -598,8 +693,12 @@ class _CalendarSettingsScreenState
     List<Category> categories,
   ) {
     final view = settings.viewFor(_provider);
-    final checked = view.readCalendarIds.contains(calendar.id);
-    final mapped = view.categoryMap[calendar.id];
+    final primary = _provider == CalendarProvider.google && calendar.primary;
+    final readId = primary && view.readCalendarIds.contains('primary')
+        ? 'primary'
+        : calendar.id;
+    final checked = view.readCalendarIds.contains(readId);
+    final mapped = view.categoryMap[readId] ?? view.categoryMap[calendar.id];
     final fallback = settings.defaultCategoryId.isNotEmpty
         ? settings.defaultCategoryId
         : (categories.isNotEmpty ? categories.first.id : null);
@@ -626,6 +725,7 @@ class _CalendarSettingsScreenState
                 set.add(calendar.id);
               } else {
                 set.remove(calendar.id);
+                if (primary) set.remove('primary');
               }
               ref
                   .read(calendarSettingsProvider.notifier)
@@ -642,34 +742,36 @@ class _CalendarSettingsScreenState
               style: theme.textTheme.bodyMedium,
             ),
           ),
-          const SizedBox(width: AppTokens.space8),
-          if (categories.isEmpty)
-            Text(
-              '카테고리 없음',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurface.withValues(alpha: 0.5),
+          if (_provider == CalendarProvider.microsoft) ...[
+            const SizedBox(width: AppTokens.space8),
+            if (categories.isEmpty)
+              Text(
+                '카테고리 없음',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurface.withValues(alpha: 0.5),
+                ),
+              )
+            else
+              DropdownButton<String>(
+                key: ValueKey('read-cal-category-${calendar.id}'),
+                value: currentCategoryId,
+                items: [
+                  for (final cat in categories)
+                    DropdownMenuItem(value: cat.id, child: Text(cat.label)),
+                ],
+                onChanged: (catId) {
+                  if (catId == null) return;
+                  final map = Map<String, String>.of(view.categoryMap)
+                    ..[readId] = catId;
+                  ref
+                      .read(calendarSettingsProvider.notifier)
+                      .updateConnection(
+                        _provider,
+                        (c) => c.copyWith(categoryMap: map),
+                      );
+                },
               ),
-            )
-          else
-            DropdownButton<String>(
-              key: ValueKey('read-cal-category-${calendar.id}'),
-              value: currentCategoryId,
-              items: [
-                for (final cat in categories)
-                  DropdownMenuItem(value: cat.id, child: Text(cat.label)),
-              ],
-              onChanged: (catId) {
-                if (catId == null) return;
-                final map = Map<String, String>.of(view.categoryMap)
-                  ..[calendar.id] = catId;
-                ref
-                    .read(calendarSettingsProvider.notifier)
-                    .updateConnection(
-                      _provider,
-                      (c) => c.copyWith(categoryMap: map),
-                    );
-              },
-            ),
+          ],
         ],
       ),
     );
@@ -683,25 +785,26 @@ class _CalendarSettingsScreenState
         // 아래 두 옵션은 서비스별이 아니라 **모든 캘린더 연동 공통**이다 — Google·
         // Microsoft 어느 화면에서 바꿔도 같이 바뀐다는 걸 제목으로 밝힌다.
         Text(
-          '공통 옵션 · 모든 캘린더에 적용',
+          _tasks ? '공통 옵션 · 모든 연동에 적용' : '공통 옵션 · 모든 캘린더에 적용',
           key: const ValueKey('calendar-common-options'),
           style: theme.textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w700,
           ),
         ),
-        CheckboxListTile(
-          key: const ValueKey('import-invited-checkbox'),
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          dense: true,
-          value: settings.importInvited,
-          title: const Text('초대받은 일정도 가져오기'),
-          onChanged: (v) {
-            ref
-                .read(calendarSettingsProvider.notifier)
-                .update((s) => s.copyWith(importInvited: v ?? false));
-          },
-        ),
+        if (!_tasks)
+          CheckboxListTile(
+            key: const ValueKey('import-invited-checkbox'),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            dense: true,
+            value: settings.importInvited,
+            title: const Text('초대받은 일정도 가져오기'),
+            onChanged: (v) {
+              ref
+                  .read(calendarSettingsProvider.notifier)
+                  .update((s) => s.copyWith(importInvited: v ?? false));
+            },
+          ),
         CheckboxListTile(
           key: const ValueKey('auto-sync-checkbox'),
           contentPadding: EdgeInsets.zero,
@@ -838,13 +941,17 @@ class _NotConnected extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.event_available_outlined,
+              provider == CalendarProvider.googleTasks
+                  ? Icons.task_alt_outlined
+                  : Icons.event_available_outlined,
               size: 48,
               color: scheme.primary.withValues(alpha: 0.6),
             ),
             const SizedBox(height: AppTokens.space16),
             Text(
-              '$account을 연결하면\n할 일을 캘린더에 자동으로 등록할 수 있어요',
+              provider == CalendarProvider.googleTasks
+                  ? 'Google 할 일의 제목, 메모, 날짜, 완료 상태를 하루와 동기화해요. 가져올 목록은 연결 후 직접 골라 주세요.'
+                  : '$account을 연결하면\n할 일을 캘린더에 자동으로 등록할 수 있어요',
               textAlign: TextAlign.center,
               style: theme.textTheme.titleSmall?.copyWith(
                 color: scheme.onSurface.withValues(alpha: 0.75),
@@ -893,7 +1000,9 @@ class _NotConnected extends StatelessWidget {
 }
 
 class _CalendarListError extends StatelessWidget {
+  final bool tasks;
   const _CalendarListError({
+    required this.tasks,
     required this.theme,
     required this.authRequired,
     required this.busy,
@@ -917,7 +1026,11 @@ class _CalendarListError extends StatelessWidget {
           Icon(Icons.error_outline, size: 32, color: scheme.error),
           const SizedBox(height: AppTokens.space8),
           Text(
-            authRequired ? '다시 연결이 필요해요.' : '캘린더 목록을 불러오지 못했어요.',
+            authRequired
+                ? '다시 연결이 필요해요.'
+                : tasks
+                ? 'Google 할 일 목록을 불러오지 못했어요.'
+                : '캘린더 목록을 불러오지 못했어요.',
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: AppTokens.space12),

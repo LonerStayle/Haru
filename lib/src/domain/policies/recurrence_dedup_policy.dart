@@ -27,6 +27,10 @@ class DedupedToday {
 class RecurrenceDedupPolicy {
   const RecurrenceDedupPolicy._();
 
+  /// 전체보기·카테고리·타임라인은 규칙 원본을 숨기고 미완료 회차를 한 건만 노출한다.
+  static List<Todo> forList(List<Todo> all) =>
+      dedupe(all.where((t) => !t.isSeriesMaster).toList()).visible;
+
   /// [todays] = VisibilityPolicy 통과 + 정렬된 오늘 목록. 입력 순서를 보존한다.
   static DedupedToday dedupe(List<Todo> todays) {
     // 1) 시리즈별 미체크 인스턴스 수집.

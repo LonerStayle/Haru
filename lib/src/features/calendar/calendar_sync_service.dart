@@ -1,18 +1,24 @@
+import 'dart:convert';
+
 // foundation 전체를 들이면 그쪽 `Category` 가 도메인 `Category` 와 충돌한다.
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../../data/local/app_database.dart';
 import '../../data/local/calendar_ops_dao.dart';
 import '../../data/todo_repository.dart';
 import '../../domain/category.dart';
+import '../../domain/recurrence_materializer.dart';
 import '../../domain/todo.dart';
 import 'calendar_event.dart';
 import 'calendar_gateway.dart';
 import 'calendar_merge.dart';
+import 'calendar_op_decider.dart';
 import 'calendar_service.dart';
 import 'calendar_settings.dart';
 import 'event_import_filter.dart';
 import 'event_to_todo.dart';
+import 'google_inbox.dart';
 
 /// 큐 한 번 비우기의 결과. 설정 화면이 상태를 보여주는 데 쓴다.
 class PushResult {
@@ -52,6 +58,7 @@ class PullResult {
     this.authRequired = false,
     this.newSyncTokens = const {},
     this.expiredCalendars = const {},
+    this.failedCalendars = const {},
   });
 
   /// 캘린더에서 새로 들어온 할 일 수.
@@ -76,6 +83,7 @@ class PullResult {
 
   /// 토큰이 만료돼 전체 재수집으로 폴백한 캘린더들.
   final Set<String> expiredCalendars;
+  final Set<String> failedCalendars;
 
   @override
   String toString() =>
@@ -100,16 +108,23 @@ class CalendarSyncService {
     required this.gateway,
     required this.ops,
     required this.repo,
+    this.inbox,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
   final CalendarGateway gateway;
   final CalendarOpsDao ops;
   final TodoRepository repo;
+  final GoogleInbox? inbox;
   final DateTime Function() _now;
 
   /// 이 인스턴스가 담당하는 서비스.
   CalendarProvider get provider => gateway.provider;
+  bool get _tasks => provider == CalendarProvider.googleTasks;
+
+  bool _matches(Todo todo, CalendarOpRow op) =>
+      CalendarProvider.fromWire(todo.calendarProvider) == provider &&
+      (!_tasks || todo.calendarId == op.calendarId);
 
   /// 재시도 상한. 넘으면 큐에서 내리고 마지막 오류만 남긴다 —
   /// 고칠 수 없는 작업이 큐에 영원히 남아 매 동기화를 지연시키는 것을 막는다.
@@ -143,6 +158,7 @@ class CalendarSyncService {
 
     for (final op in due) {
       try {
+        if (!await ops.isPending(op.id)) continue;
         final handled = await _apply(op);
         await ops.removeById(op.id);
         if (handled) {
@@ -196,25 +212,49 @@ class CalendarSyncService {
       case 'delete':
         final eventId = op.eventId;
         if (eventId == null) return false;
+        if (todo != null &&
+            todo.calendarEventId == eventId &&
+            _matches(todo, op) &&
+            eligibleForRegistration(todo, provider)) {
+          return true; // 삭제 전 날짜 복구 또는 되돌리기
+        }
         await gateway.deleteEvent(op.calendarId, eventId);
-        // 할 일이 아직 살아 있다면(날짜 제거·메모 전환 등) 끊어진 링크를 정리한다.
-        // 남겨두면 나중에 다시 날짜를 넣었을 때 이미 없는 이벤트를 갱신하려 든다.
-        if (todo != null && todo.calendarEventId == eventId) {
-          await repo.upsert(
-            todo.copyWith(
-              calendarEventId: null,
-              calendarId: null,
-              calendarProvider: null,
-            ),
+        final latest = await repo.getById(op.todoId);
+        if (latest != null &&
+            latest.calendarEventId == eventId &&
+            _matches(latest, op)) {
+          final detached = latest.copyWith(
+            calendarEventId: null,
+            calendarId: null,
+            calendarProvider: null,
+            calendarOrigin: 'app',
           );
+          await repo.upsert(detached);
+          // If an undo raced the network, keep the item on its original service.
+          if (eligibleForRegistration(detached, provider)) {
+            await ops.enqueue(
+              op.copyWith(
+                kind: 'create',
+                eventId: const Value(null),
+                payload: Value(jsonEncode(detached.toJson())),
+              ),
+            );
+            return _apply(
+              op.copyWith(kind: 'create', eventId: const Value(null)),
+            );
+          }
         }
         return true;
 
       case 'create':
-        if (todo == null || todo.dueAt == null) return false;
+        if (todo == null || !eligibleForRegistration(todo, provider)) {
+          return false;
+        }
         // 다른 기기가 먼저 만들었을 수 있다. 그대로 create 하면 이벤트가 둘이 된다.
         final existing = todo.calendarEventId;
         if (existing != null) {
+          if (!_matches(todo, op)) return false;
+          if (_tasks) return true;
           await gateway.updateEvent(
             todo.calendarId ?? op.calendarId,
             existing,
@@ -226,18 +266,29 @@ class CalendarSyncService {
           op.calendarId,
           _buildEvent(todo),
         );
-        if (created != null) await _saveLink(todo, created, op.calendarId);
+        if (created == null || created.isEmpty) {
+          throw CalendarGatewayException.permanent('등록한 항목의 ID가 없어요.');
+        }
+        await _saveLink(todo, created, op);
         return true;
 
       case 'update':
         final eventId = op.eventId;
         if (eventId == null) return false;
         // 갱신하려는데 할 일이 사라졌다면 이벤트도 남을 이유가 없다.
-        if (todo == null || todo.dueAt == null) {
+        if (todo != null &&
+            (!_matches(todo, op) || todo.calendarEventId != eventId)) {
+          return false;
+        }
+        if (todo == null || (!_tasks && todo.dueAt == null)) {
           await gateway.deleteEvent(op.calendarId, eventId);
           return true;
         }
-        await gateway.updateEvent(op.calendarId, eventId, _buildEvent(todo));
+        await gateway.updateEvent(
+          op.calendarId,
+          eventId,
+          _updateFields(op, todo),
+        );
         return true;
 
       default:
@@ -245,23 +296,105 @@ class CalendarSyncService {
     }
   }
 
-  // ignore: invalid_use_of_visible_for_testing_member
-  static CalEvent _buildEvent(Todo todo) => CalendarService.buildEvent(todo);
+  // 제목 편집으로 반복 일정의 기준 시간대가 UTC로 바뀌지 않게 한다.
+  CalEvent _updateFields(CalendarOpRow op, Todo todo) {
+    if (_tasks) {
+      final payload = op.payload;
+      final data = payload == null ? null : jsonDecode(payload);
+      final fields = data is Map ? data['taskFields'] : null;
+      return _buildEvent(
+        todo,
+        fields: fields is List ? fields.whereType<String>().toSet() : null,
+      );
+    }
+    final event = _buildEvent(todo);
+    if (provider != CalendarProvider.google ||
+        !todo.isFromCalendar ||
+        op.payload == null) {
+      return event;
+    }
+    Object? data;
+    try {
+      data = jsonDecode(op.payload!);
+    } on FormatException {
+      return event;
+    }
+    final fields = data is Map ? data['googlePatch'] : null;
+    if (fields is! Map) return event;
+    return CalEvent(
+      fromCalendar: true,
+      title: fields['title'] == true ? event.title : null,
+      start: fields['time'] == true ? event.start : null,
+      end: fields['time'] == true ? event.end : null,
+    );
+  }
+
+  CalEvent _buildEvent(Todo todo, {Set<String>? fields}) {
+    if (!_tasks) return CalendarService.buildEvent(todo);
+    final due = todo.dueAt?.toLocal();
+    return CalEvent(
+      title: todo.title,
+      description: todo.description,
+      start: due == null
+          ? null
+          : CalEventTime.allDay(DateTime(due.year, due.month, due.day)),
+      markDone: todo.isDone,
+      taskFields: fields,
+    );
+  }
 
   /// 생성된 이벤트 id 를 할 일에 붙인다.
   ///
-  /// **`updatedAt` 을 건드리지 않는다.** 이벤트에 심어둔 서명(`haruRev`)이 push 시점의
+  /// Calendar 일정은 기존 시각을 보존한다. Tasks는 서명이 없어서 링크 변경 시각을 반영한다. 이벤트에 심어둔 서명(`haruRev`)이 push 시점의
   /// `updatedAt` 이라, 여기서 시각을 갱신하면 서명과 어긋나 다음 수신에서 자기 변경을
   /// echo 로 인식하지 못한다.
-  Future<void> _saveLink(Todo todo, String eventId, String calendarId) =>
-      repo.upsert(
-        todo.copyWith(
-          calendarEventId: eventId,
-          calendarId: calendarId,
-          // 어느 서비스에 묶였는지 함께 남긴다 — 이후 수정·삭제가 이 값으로 라우팅된다.
-          calendarProvider: provider.wire,
+  Future<void> _saveLink(Todo todo, String eventId, CalendarOpRow op) async {
+    final calendarId = op.calendarId;
+    if (!await ops.isPending(op.id)) {
+      // This specific insertion was cancelled or replaced during the request.
+      await gateway.deleteEvent(calendarId, eventId);
+      return;
+    }
+    // 네트워크를 기다리는 동안 바뀐 내용을 옛 스냅샷으로 덮거나 삭제된 항목을 되살리지 않는다.
+    final latest = await repo.getById(todo.id);
+    if (latest?.calendarEventId != null) return;
+    if (latest == null ||
+        (_tasks ? !canRegisterGoogleTask(latest) : latest.dueAt == null) ||
+        latest.type != TodoType.task) {
+      await gateway.deleteEvent(calendarId, eventId);
+      return;
+    }
+    final linkedAt = _now();
+    await repo.upsert(
+      latest.copyWith(
+        updatedAt: _tasks && linkedAt.isAfter(latest.updatedAt)
+            ? linkedAt
+            : latest.updatedAt,
+        calendarEventId: eventId,
+        calendarId: calendarId,
+        // 어느 서비스에 묶였는지 함께 남긴다 — 이후 수정·삭제가 이 값으로 라우팅된다.
+        calendarProvider: provider.wire,
+      ),
+    );
+    if (latest != todo) {
+      final fields = _tasks ? googleTaskChanges(todo, latest) : null;
+      if (fields != null && fields.isEmpty) return;
+      // The insert is complete. A failed follow-up must retry just the PATCH.
+      final update = op.copyWith(
+        kind: 'update',
+        eventId: Value(eventId),
+        payload: Value(
+          jsonEncode({if (fields != null) 'taskFields': fields.toList()}),
         ),
       );
+      await ops.enqueue(update);
+      await gateway.updateEvent(
+        calendarId,
+        eventId,
+        _buildEvent(latest, fields: fields),
+      );
+    }
+  }
 
   // ── 캘린더 → 앱 ─────────────────────────────────────────────────────────
 
@@ -275,19 +408,22 @@ class CalendarSyncService {
   Future<PullResult> pull({
     required CalendarSettings settings,
     required Category Function(String calendarId) categoryFor,
+    bool Function()? stillConnected,
   }) async {
     final view = settings.viewFor(provider);
-    if (view.readCalendarIds.isEmpty) return const PullResult();
+    if (!_tasks && view.readCalendarIds.isEmpty) return const PullResult();
 
     // 링크 조회를 위해 한 번만 전체를 읽는다 — 이벤트마다 DB 를 뒤지지 않기 위함.
     final all = await repo.watchAll().first;
     // **이 서비스에 묶인 할 일만** 짝짓기 후보다. 두 서비스를 동시에 켜면 서로의
     // 이벤트 id 를 넘볼 수 있고, 그러면 한쪽 수신이 다른 쪽 링크를 덮어쓴다.
-    final byEventId = <String, Todo>{
+    (String?, String?) key(String? list, String? id) =>
+        (_tasks ? list : null, id);
+    final byEventId = <(String?, String?), Todo>{
       for (final t in all)
         if (t.calendarEventId != null &&
             CalendarProvider.fromWire(t.calendarProvider) == provider)
-          t.calendarEventId!: t,
+          key(t.calendarId, t.calendarEventId): t,
     };
     final knownTodoIds = all.map((t) => t.id).toSet();
 
@@ -298,13 +434,23 @@ class CalendarSyncService {
     var skipped = 0;
     final newTokens = <String, String>{};
     final expired = <String>{};
+    final failed = <String>{};
 
-    for (final calendarId in view.readCalendarIds) {
+    // Explicitly linked tasks continue to receive completion updates even when
+    // a list is not selected for new imports. Keep the cursors independent.
+    final lists = {
+      ...view.readCalendarIds,
+      if (_tasks)
+        ...byEventId.values.map((t) => t.calendarId).whereType<String>(),
+    };
+    for (final calendarId in lists) {
+      final importNew = view.readCalendarIds.contains(calendarId);
+      final cursor = importNew ? calendarId : 'linked:$calendarId';
       EventPage page;
       try {
-        page = await _fetchChanges(calendarId, view.syncTokens[calendarId]);
+        page = await _fetchChanges(calendarId, view.syncTokens[cursor]);
       } on _SyncTokenExpired {
-        expired.add(calendarId);
+        expired.add(cursor);
         try {
           page = await _fetchChanges(calendarId, null);
         } on CalendarGatewayException catch (e) {
@@ -320,6 +466,7 @@ class CalendarSyncService {
               expiredCalendars: expired,
             );
           }
+          failed.add(calendarId);
           continue; // 일시 오류 — 다음 회차에 다시.
         }
       } on CalendarGatewayException catch (e) {
@@ -335,22 +482,56 @@ class CalendarSyncService {
             expiredCalendars: expired,
           );
         }
+        failed.add(calendarId);
         continue;
       }
 
+      if (stillConnected?.call() == false) return const PullResult();
+      // Never apply a stale server copy over a queued write, including a
+      // backoff retry. Re-read this page after those writes have succeeded.
+      final pending = await ops.pendingFor(provider);
+      final blocked = {
+        for (final op in pending)
+          if (op.eventId != null) key(op.calendarId, op.eventId),
+      };
+      var deferred = false;
       for (final event in page.events) {
+        if (stillConnected?.call() == false) return const PullResult();
         final verdict = judgeImport(
           event,
           importInvited: settings.importInvited,
           knownTodoIds: knownTodoIds,
         );
-        final linked = byEventId[event.id];
+        final eventKey = key(calendarId, event.id);
+        if (blocked.contains(eventKey)) {
+          deferred = true;
+          continue;
+        }
+        final snapshot = byEventId[eventKey];
+        final linked = snapshot == null
+            ? null
+            : await repo.getById(snapshot.id);
+        if (snapshot != null && (linked == null || linked != snapshot)) {
+          deferred = true;
+          continue;
+        }
+        if (linked == null && !importNew) continue;
+        final queue = inbox;
+        if (queue != null && event.id != null) {
+          if (linked != null || !verdict.isAccepted) {
+            await queue.remove(calendarId, event.id!, provider: provider);
+          } else {
+            await queue.stage(calendarId, event, provider: provider);
+            continue;
+          }
+        }
 
         if (verdict == ImportVerdict.cancelled) {
           if (linked == null) continue;
           if (linked.isFromCalendar) {
             // 캘린더가 원본이었다 — 원본이 사라졌으니 할 일도 지운다.
             await repo.deleteById(linked.id);
+            await _refreshInstances(all, linked, null);
             deleted++;
           } else {
             // 앱이 원본이다 — 할 일은 대표님 것이므로 남기고 연결만 끊는다.
@@ -363,20 +544,23 @@ class CalendarSyncService {
             );
             unlinked++;
           }
-          byEventId.remove(event.id);
+          byEventId.remove(eventKey);
           continue;
         }
 
         if (linked != null) {
-          final merge = mergeEventIntoTodo(event: event, local: linked);
+          final merge = _tasks
+              ? mergeGoogleTask(event: event, local: linked)
+              : mergeEventIntoTodo(event: event, local: linked);
           if (merge.kind == MergeKind.updated) {
             await repo.upsert(merge.merged!);
+            await _refreshInstances(all, linked, merge.merged);
             updated++;
           }
           continue;
         }
 
-        if (!verdict.isAccepted) {
+        if (_tasks || !verdict.isAccepted) {
           skipped++;
           continue;
         }
@@ -386,13 +570,13 @@ class CalendarSyncService {
           skipped++;
         } else {
           imported++;
-          byEventId[event.id!] = created;
+          byEventId[eventKey] = created;
           knownTodoIds.add(created.id);
         }
       }
 
       final token = page.nextSyncToken;
-      if (token != null) newTokens[calendarId] = token;
+      if (!deferred && token != null) newTokens[cursor] = token;
     }
 
     return PullResult(
@@ -403,7 +587,47 @@ class CalendarSyncService {
       skipped: skipped,
       newSyncTokens: newTokens,
       expiredCalendars: expired,
+      failedCalendars: failed,
     );
+  }
+
+  // Only touch unedited, generated occurrences. Preserve completed history,
+  // individual overrides and parents with subtasks when Google changes a rule.
+  Future<void> _refreshInstances(
+    List<Todo> snapshot,
+    Todo before,
+    Todo? after,
+  ) async {
+    if (provider != CalendarProvider.google || !before.isRecurringMaster) {
+      return;
+    }
+    final parents = snapshot.map((t) => t.parentId).whereType<String>().toSet();
+    for (final item in snapshot) {
+      final day = item.dueAt;
+      if (day == null ||
+          item.isSeriesMaster ||
+          item.seriesId != before.seriesId ||
+          item.isDone ||
+          item.startedAt != null ||
+          parents.contains(item.id)) {
+        continue;
+      }
+      final original = RecurrenceMaterializer.materializeOne(
+        before,
+        day,
+        item.createdAt,
+      );
+      if (original != item) continue;
+      final replacement = after == null
+          ? null
+          : RecurrenceMaterializer.materializeOne(after, day, item.createdAt);
+      if (replacement == item || await repo.getById(item.id) != item) continue;
+      if (replacement == null) {
+        await repo.deleteById(item.id);
+      } else {
+        await repo.upsert(replacement);
+      }
+    }
   }
 
   /// 만료 토큰을 [_SyncTokenExpired] 로 바꿔 호출부의 폴백 분기를 단순하게 만든다.
@@ -412,7 +636,7 @@ class CalendarSyncService {
       return await gateway.listChanges(
         calendarId,
         syncToken: token,
-        timeMin: token == null ? _fullSyncFloor() : null,
+        timeMin: !_tasks && token == null ? _fullSyncFloor() : null,
       );
     } on CalendarGatewayException catch (e) {
       if (e.kind == CalendarErrorKind.syncTokenExpired) {
@@ -426,13 +650,64 @@ class CalendarSyncService {
   DateTime _fullSyncFloor() =>
       _now().toUtc().subtract(const Duration(days: 30));
 
+  final _approvals = <(String, String?), Future<void>>{};
+
+  Future<void> acceptGoogleEvent(InboxItem item, Category category) {
+    final key = (item.calendarId, item.event.id);
+    return _approvals.putIfAbsent(
+      key,
+      () => _accept(item, category).whenComplete(() {
+        _approvals.remove(key);
+      }),
+    );
+  }
+
+  Future<void> _accept(InboxItem item, Category category) async {
+    if (item.provider != provider) throw StateError('다른 서비스의 항목이에요.');
+    final queue = inbox!;
+    final current = await queue.find(
+      item.calendarId,
+      item.event.id!,
+      provider: provider,
+    );
+    if (current == null) return;
+    final linked = await queue.alreadyLinked(
+      current.event.id!,
+      provider: provider,
+      calendarId: current.calendarId,
+    );
+    if (!linked) {
+      final saved = await _importEvent(
+        current.event,
+        current.calendarId,
+        (_) => category,
+      );
+      if (saved == null) throw StateError('일정 날짜가 없어요.');
+    }
+    await queue.remove(
+      current.calendarId,
+      current.event.id!,
+      provider: provider,
+    );
+  }
+
   Future<Todo?> _importEvent(
     CalEvent event,
     String calendarId,
     Category Function(String) categoryFor,
   ) async {
-    final patch = eventToTodoPatch(event);
-    if (patch == null || patch.dueAt == null) return null;
+    final day = event.start?.date;
+    final patch = _tasks
+        ? EventDatePatch(
+            title: googleTaskTitle(event),
+            dueAt: day,
+            endAt: null,
+            isAllDay: day != null,
+            timeAnchor: 'start',
+            dateMode: day == null ? TodoDateMode.none : TodoDateMode.allDay,
+          )
+        : eventToTodoPatch(event);
+    if (patch == null || (!_tasks && patch.dueAt == null)) return null;
 
     final category = categoryFor(calendarId);
     final minSibling = await repo.minSiblingSortOrder(
@@ -442,6 +717,7 @@ class CalendarSyncService {
     final todo =
         Todo.create(
           title: patch.title,
+          description: _tasks ? event.description : null,
           category: category,
           dueAt: patch.dueAt,
           now: _now,
@@ -460,8 +736,11 @@ class CalendarSyncService {
           calendarOrigin: provider.originTag,
           calendarProvider: provider.wire,
         );
-    await repo.upsert(todo);
-    return todo;
+    final saved = patch.recurrence == null
+        ? todo
+        : todo.copyWith(seriesId: todo.id, isSeriesMaster: true);
+    await repo.upsert(saved);
+    return saved;
   }
 }
 

@@ -19,6 +19,7 @@ import '../../ui/widgets/undo_snackbar.dart';
 import '../add_todo/add_todo_controller.dart';
 import '../add_todo/add_todo_default_category.dart';
 import '../category/categories_controller.dart';
+import '../calendar/google_inbox_screen.dart';
 import '../settings/app_preferences.dart';
 import '../category/groups_controller.dart';
 import '../move_todo/move_todo_sheet.dart';
@@ -355,6 +356,7 @@ class _LoadedState extends State<_Loaded> {
                 ),
           sliver: SliverToBoxAdapter(child: _Header(now: widget.now)),
         ),
+        const SliverToBoxAdapter(child: GoogleInboxLink(onlyPending: true)),
         // 그룹 필터 — 전체보기와 공유. 그룹이 없으면 줄 자체가 없다.
         if (widget.showScopeChips)
           const SliverPadding(

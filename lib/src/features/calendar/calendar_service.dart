@@ -1,4 +1,3 @@
-import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/todo.dart';
@@ -29,7 +28,6 @@ class CalendarService {
   ///
   /// [isAllDayHint] 는 호출자가 모델 없이 종일 의도를 줄 때의 fallback —
   /// todo 자체의 모드가 우선한다.
-  @visibleForTesting
   static CalEvent buildEvent(Todo todo, {bool isAllDayHint = false}) {
     final desc = '${todo.category.label} · 하루 자동 등록';
     final due = todo.dueAt!;
@@ -45,6 +43,7 @@ class CalendarService {
         e.day,
       ).add(const Duration(days: 1));
       return CalEvent(
+        fromCalendar: todo.isFromCalendar,
         title: todo.title,
         description: desc,
         start: CalEventTime.allDay(startDate),
@@ -53,6 +52,7 @@ class CalendarService {
     }
 
     CalEvent timedEvent(DateTime start, DateTime end) => CalEvent(
+      fromCalendar: todo.isFromCalendar,
       title: todo.title,
       description: desc,
       start: CalEventTime.at(start.toUtc()),

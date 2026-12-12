@@ -28,12 +28,13 @@ const calendarEventsScope = 'https://www.googleapis.com/auth/calendar.events';
 const calendarListScope =
     'https://www.googleapis.com/auth/calendar.calendarlist.readonly';
 
-const _scopes = [calendarEventsScope, calendarListScope];
+const googleTasksScopes = ['https://www.googleapis.com/auth/tasks'];
+const _calendarScopes = [calendarEventsScope, calendarListScope];
 
 /// 테스트 전용 노출. `_scopes` 는 파일 프라이빗이라 외부 테스트에서 "두 scope 를
 /// 모두 포함하는지" 를 직접 검증할 수 없어 얇은 public alias 를 둔다.
 @visibleForTesting
-const calendarScopes = _scopes;
+const calendarScopes = _calendarScopes;
 
 /// 저장된 토큰의 scope 목록([storedScopes])이 현재 필요한 [requiredScopes] 를
 /// 전부 포함하는지 판정하는 순수 함수. [DesktopCalendarAuth] 가 "저장된 refresh
@@ -100,24 +101,30 @@ bool storedScopesCoverRequired(
 // ---------------------------------------------------------------------------
 
 class MobileCalendarAuth implements CalendarAuth, SilentCalendarAuth {
-  MobileCalendarAuth(this._clientId);
+  MobileCalendarAuth(this._clientId, {this.tasks = false});
+  final bool tasks;
+  List<String> get _scopes => tasks ? googleTasksScopes : _calendarScopes;
 
   /// Android 활성화 게이트용. 실제 매칭은 SHA-1 + 패키지명으로 이뤄지므로 값 자체는
   /// initialize 에 넘기지 않는다 (google_sign_in 7.x Credential Manager 규칙).
   // ignore: unused_field
   final String _clientId;
 
-  bool _initialized = false;
+  static Future<void>? _initialization;
 
   Future<void> _ensureInit() async {
-    if (_initialized) return;
+    if (_initialization != null) return _initialization!;
     // Android 7.x 는 serverClientId(웹 클라이언트 ID) 필수. 미설정이면 명확한 에러로
     // 안내되도록 그대로 넘긴다 (빈 문자열 → null).
     final serverClientId = Env.googleOAuthServerClientId;
-    await GoogleSignIn.instance.initialize(
-      serverClientId: serverClientId.isEmpty ? null : serverClientId,
-    );
-    _initialized = true;
+    try {
+      await (_initialization = GoogleSignIn.instance.initialize(
+        serverClientId: serverClientId.isEmpty ? null : serverClientId,
+      ));
+    } catch (_) {
+      _initialization = null;
+      rethrow;
+    }
   }
 
   Future<GoogleSignInAccount?> _tryRestore() async {
@@ -180,7 +187,13 @@ class MobileCalendarAuth implements CalendarAuth, SilentCalendarAuth {
 // ---------------------------------------------------------------------------
 
 class DesktopCalendarAuth implements CalendarAuth, SilentCalendarAuth {
-  DesktopCalendarAuth({required this.clientId, required this.clientSecret});
+  DesktopCalendarAuth({
+    required this.clientId,
+    required this.clientSecret,
+    this.tasks = false,
+  });
+  final bool tasks;
+  List<String> get _scopes => tasks ? googleTasksScopes : _calendarScopes;
 
   /// "Desktop app" 타입 OAuth 클라이언트 (client_secret 동반). localhost 리다이렉트를
   /// Google 이 자동 허용하므로 별도 redirect URI 등록 불필요.
@@ -191,38 +204,11 @@ class DesktopCalendarAuth implements CalendarAuth, SilentCalendarAuth {
 
   @override
   Future<http.Client?> authedClient() async {
-    // 1) 저장된 refresh token 으로 무프롬프트 갱신 시도 — 단, 저장된 scope 가
-    //    현재 필요한 _scopes 를 전부 포함할 때만 (storedScopesCoverRequired
-    //    선언부 주석 참고: refresh grant 는 scope 부족을 스스로 알려주지
-    //    않으므로 여기서 직접 대조해야 한다). scope 가 부족하면 refresh 를
-    //    시도조차 하지 않고 곧장 2) 로 넘어간다 — 어차피 refresh 는 "조용히
-    //    성공"해서 부족한 scope 그대로의 토큰을 돌려줄 뿐이라 시도할 이유가
-    //    없다.
-    final stored = await _loadStoredToken();
-    if (stored != null && storedScopesCoverRequired(stored.scopes, _scopes)) {
-      try {
-        final base = http.Client();
-        final stale = gauth.AccessCredentials(
-          gauth.AccessToken(
-            'Bearer',
-            'expired',
-            DateTime.now().toUtc().subtract(const Duration(hours: 1)),
-          ),
-          stored.refreshToken,
-          _scopes,
-        );
-        final fresh = await gauth.refreshCredentials(_id, stale, base);
-        return gauth.autoRefreshingClient(_id, fresh, base);
-      } catch (e) {
-        debugPrint('[solo_todo] Calendar refresh 실패 → 브라우저 재동의로 진행: $e');
-        // 토큰이 무효 — 지우고 동의 플로우로.
-        await _clearRefreshToken();
-      }
-    } else if (stored != null) {
-      debugPrint('[solo_todo] Calendar 저장 토큰 scope 부족 → 폐기 후 재동의로 진행');
-      await _clearRefreshToken();
-    }
-    // 2) 브라우저 동의 (localhost 임시 서버로 코드 수신).
+    // 일시적인 통신 오류나 동의 취소로 기존 연결을 잃지 않도록,
+    // 새 토큰을 받기 전까지는 저장된 토큰을 유지한다.
+    final existing = await silentClient();
+    if (existing != null) return existing;
+    // 브라우저 동의 (localhost 임시 서버로 코드 수신).
     try {
       final client = await gauth.clientViaUserConsent(_id, _scopes, _open);
       final rt = client.credentials.refreshToken;
@@ -266,7 +252,17 @@ class DesktopCalendarAuth implements CalendarAuth, SilentCalendarAuth {
 
   /// macOS 기본 브라우저로 동의 URL 열기 (url_launcher 의존 없이 `open`).
   void _open(String url) {
-    Process.run('open', [url]);
+    // Tasks keeps its own refresh token. Reconnecting after a sign-out
+    // also needs offline consent when this client was granted access earlier.
+    final uri = Uri.parse(url);
+    final consent = tasks
+        ? uri
+              .replace(
+                queryParameters: {...uri.queryParameters, 'prompt': 'consent'},
+              )
+              .toString()
+        : url;
+    Process.run('open', [consent]);
   }
 
   @override
@@ -276,7 +272,12 @@ class DesktopCalendarAuth implements CalendarAuth, SilentCalendarAuth {
 
   Future<File> _tokenFile() async {
     final dir = await getApplicationSupportDirectory();
-    return File(p.join(dir.path, 'google_calendar_token.json'));
+    return File(
+      p.join(
+        dir.path,
+        tasks ? 'google_tasks_token.json' : 'google_calendar_token.json',
+      ),
+    );
   }
 
   /// 토큰 파일을 읽어 (refreshToken, scopes) 로 반환. 파일 없음/읽기 실패/파싱
@@ -319,17 +320,26 @@ class DesktopCalendarAuth implements CalendarAuth, SilentCalendarAuth {
 // ---------------------------------------------------------------------------
 
 /// 현재 플랫폼에 맞는 [CalendarAuth]. 환경변수 미설정 시 null — Calendar 연동 비활성.
-final calendarAuthProvider = Provider<CalendarAuth?>((ref) {
+CalendarAuth? _googleAuth({bool tasks = false}) {
   if (AppPlatform.isDesktop) {
     final id = Env.googleOAuthClientIdDesktop;
     final secret = Env.googleOAuthClientSecretDesktop;
     // 데스크톱 플로우는 client id + secret 둘 다 필요.
     if (id.isEmpty || secret.isEmpty) return null;
-    return DesktopCalendarAuth(clientId: id, clientSecret: secret);
+    return DesktopCalendarAuth(
+      clientId: id,
+      clientSecret: secret,
+      tasks: tasks,
+    );
   }
   final id = Env.googleOAuthClientIdAndroid;
-  return id.isEmpty ? null : MobileCalendarAuth(id);
-});
+  return id.isEmpty ? null : MobileCalendarAuth(id, tasks: tasks);
+}
+
+final calendarAuthProvider = Provider<CalendarAuth?>((ref) => _googleAuth());
+final googleTasksAuthProvider = Provider<CalendarAuth?>(
+  (ref) => _googleAuth(tasks: true),
+);
 
 /// 사용자에게 Calendar 연결 기능을 노출할지 결정하는 plain bool.
 final googleCalendarAvailableProvider = Provider<bool>(

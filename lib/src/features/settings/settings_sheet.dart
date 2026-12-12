@@ -131,6 +131,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
       if (desktop) const _ShortcutsTile(),
       const _CalendarSectionHeader(),
       _calendarTile(theme, scheme),
+      _calendarEntry(
+        theme,
+        scheme,
+        provider: CalendarProvider.googleTasks,
+        entryKey: const ValueKey('google-tasks-entry'),
+        icon: Icons.task_alt_outlined,
+      ),
       _microsoftCalendarTile(theme, scheme),
       const _SectionHeader('AI'),
       const _AiRouteTile(),

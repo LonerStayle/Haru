@@ -1,3 +1,4 @@
+import 'package:solo_todo/src/features/calendar/google_inbox.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:solo_todo/src/data/local/app_database.dart';
@@ -62,6 +63,52 @@ void main() {
       organizerIsSelf: organizerSelf,
     );
   }
+
+  test('Google 대기함에서 선택하기 전에는 할 일·전송 큐를 만들지 않는다', () async {
+    final inbox = GoogleInbox(db);
+    sync = CalendarSyncService(
+      gateway: gateway,
+      ops: db.calendarOpsDao,
+      repo: repo,
+      inbox: inbox,
+      now: () => clock,
+    );
+    gateway.seedEvent(cal, remote());
+    await pull();
+    expect(await repo.watchAll().first, isEmpty);
+    final first = (await inbox.list()).single;
+    gateway.seedEvent(cal, remote(summary: '변경된 제목'));
+    await pull();
+    expect((await GoogleInbox(db).list()).single.event.title, '변경된 제목');
+    await sync.acceptGoogleEvent(first, Category.daily);
+    await sync.acceptGoogleEvent(first, Category.work);
+    final saved = (await repo.watchAll().first).single;
+    expect(saved.category.id, Category.daily.id);
+    expect(saved.title, '변경된 제목');
+    expect(saved.calendarEventId, 'ev-1');
+    expect(await inbox.list(), isEmpty);
+    expect(await db.calendarOpsDao.dueOps(clock), isEmpty);
+  });
+
+  test('건너뛴 일정은 재수집해도 대기함에 없고, 취소된 일정도 제거한다', () async {
+    final inbox = GoogleInbox(db);
+    sync = CalendarSyncService(
+      gateway: gateway,
+      ops: db.calendarOpsDao,
+      repo: repo,
+      inbox: inbox,
+      now: () => clock,
+    );
+    gateway.seedEvent(cal, remote());
+    gateway.seedEvent(cal, remote(id: 'b'));
+    await pull();
+    await inbox.remove(cal, 'ev-1', skip: true);
+    await gateway.deleteEvent(cal, 'b');
+    await pull();
+    expect(await inbox.list(), isEmpty);
+    expect(gateway.liveEvents(cal).single.id, 'ev-1');
+    expect(await repo.watchAll().first, isEmpty);
+  });
 
   Todo appTodo({
     String id = 'todo-1',

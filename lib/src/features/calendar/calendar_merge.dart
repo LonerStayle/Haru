@@ -2,6 +2,60 @@ import '../../domain/todo.dart';
 import 'calendar_event.dart';
 import 'event_to_todo.dart';
 
+String googleTaskTitle(CalEvent task) {
+  final title = task.title?.trim() ?? '';
+  return title.isEmpty ? '(제목 없음)' : title;
+}
+
+/// Google Tasks owns only the day. Keep local time, duration, and progress
+/// when another field changes or when a dated task moves to a different day.
+MergeResult mergeGoogleTask({required CalEvent event, required Todo local}) {
+  final date = event.start?.date;
+  final old = local.dueAt?.toLocal();
+  final due = date == null || old == null
+      ? date
+      : DateTime(
+          date.year,
+          date.month,
+          date.day,
+          old.hour,
+          old.minute,
+          old.second,
+          old.millisecond,
+          old.microsecond,
+        );
+  final title = googleTaskTitle(event);
+  if (title == local.title &&
+      (event.description ?? '') == (local.description ?? '') &&
+      due == old &&
+      event.markDone == local.isDone) {
+    return const MergeResult(MergeKind.echo);
+  }
+  final updated = event.updated;
+  if (updated == null || !updated.isAfter(local.updatedAt)) {
+    return const MergeResult(MergeKind.localWins);
+  }
+  final end = local.endAt;
+  return MergeResult(
+    MergeKind.updated,
+    local.copyWith(
+      title: title,
+      description: event.description,
+      dueAt: due,
+      endAt: due == null || old == null || end == null
+          ? null
+          : due.add(end.difference(old)),
+      isAllDay: due != null && (old == null || local.isAllDay),
+      timeAnchor: old == null || due == null ? 'start' : local.timeAnchor,
+      doneAt: event.markDone
+          ? local.doneAt ?? event.completedAt ?? updated
+          : null,
+      startedAt: event.markDone ? null : local.startedAt,
+      updatedAt: updated,
+    ),
+  );
+}
+
 /// 수신한 이벤트를 기존 할 일에 병합한 결과.
 enum MergeKind {
   /// 우리가 쓴 변경이 되돌아왔다 — 아무것도 하지 않는다.
@@ -57,7 +111,21 @@ MergeResult mergeEventIntoTodo({required CalEvent event, required Todo local}) {
   if (patch == null) return const MergeResult(MergeKind.unmappable);
 
   // 1) 내용이 같으면 어느 쪽이 최신이든 할 일이 없다.
-  if (_sameContent(patch, local)) return const MergeResult(MergeKind.echo);
+  final manageRule =
+      !patch.unsupportedRecurrence &&
+      (local.isSeriesMaster || local.seriesId == null) &&
+      (local.isFromCalendar ||
+          local.isSeriesMaster ||
+          patch.recurrence != null);
+  final master = manageRule ? patch.recurrence != null : local.isSeriesMaster;
+  final rule = manageRule ? patch.recurrence?.encode() : local.recurrenceRule;
+  final until = manageRule ? patch.recurrenceEndAt : local.recurrenceEndAt;
+  if (_sameContent(patch, local) &&
+      master == local.isSeriesMaster &&
+      rule == local.recurrenceRule &&
+      until == local.recurrenceEndAt) {
+    return const MergeResult(MergeKind.echo);
+  }
 
   final signature = readHaruSignature(event);
   final localRev = local.updatedAt.toUtc().toIso8601String();
@@ -82,8 +150,10 @@ MergeResult mergeEventIntoTodo({required CalEvent event, required Todo local}) {
       endAt: patch.endAt,
       isAllDay: patch.isAllDay,
       timeAnchor: patch.timeAnchor,
-      recurrenceRule: patch.recurrence?.encode() ?? local.recurrenceRule,
-      recurrenceEndAt: patch.recurrenceEndAt ?? local.recurrenceEndAt,
+      recurrenceRule: rule,
+      recurrenceEndAt: until,
+      isSeriesMaster: master,
+      seriesId: manageRule ? (master ? local.id : null) : local.seriesId,
       // 서버 시각을 그대로 쓴다. 지금 시각으로 찍으면 로컬이 더 최신이 되어
       // 곧바로 캘린더로 되쏘게 되고, 그게 또 돌아와 루프가 된다.
       updatedAt: serverUpdated ?? local.updatedAt,

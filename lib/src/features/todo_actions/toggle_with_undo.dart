@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../domain/todo.dart';
+import '../../core/date_format.dart';
 import '../../ui/widgets/undo_snackbar.dart';
 import 'todo_actions_controller.dart';
 
@@ -33,9 +34,15 @@ Future<void> toggleWithUndoOn(
 ) async {
   final updated = await actions.toggle(todo);
   if (!updated.isDone || messenger == null || !messenger.mounted) return;
+  final next = updated.isInRecurringSeries
+      ? await actions.nextRepeatDate(updated)
+      : null;
+  if (!messenger.mounted) return;
   showUndoSnackbarOn(
     messenger,
-    message: '"${todo.title}" 완료',
+    message: next == null
+        ? '"${todo.title}" 완료'
+        : '"${todo.title}" 완료 · 다음 ${KoDate.pretty(next)}',
     duration: const Duration(seconds: 4),
     yieldToOthers: true,
     onUndo: () => actions.restoreStatus(todo),

@@ -16,6 +16,51 @@ class CalendarOpsDao extends DatabaseAccessor<AppDatabase>
     with _$CalendarOpsDaoMixin {
   CalendarOpsDao(super.db);
 
+  /// 한 항목은 한 서비스에만 연결한다. 전송 전에 등록 위치를 다시 고르면
+  /// 먼저 담은 요청이 순회 순서에 따라 다른 서비스로 전송되지 않도록 교체한다.
+  Future<void> replacePendingCreate(CalendarOpRow row) => transaction(() async {
+    await (delete(calendarOps)
+          ..where((t) => t.todoId.equals(row.todoId) & t.kind.equals('create')))
+        .go();
+    await enqueue(row);
+  });
+
+  Future<CalendarOpRow?> pendingCreate(String todoId) =>
+      (select(calendarOps)
+            ..where((t) => t.todoId.equals(todoId) & t.kind.equals('create'))
+            ..limit(1))
+          .getSingleOrNull();
+
+  Future<int> cancelCreate(String todoId) => (delete(
+    calendarOps,
+  )..where((t) => t.todoId.equals(todoId) & t.kind.equals('create'))).go();
+
+  Future<int> cancelDelete(String todoId, String eventId) =>
+      (delete(calendarOps)..where(
+            (t) =>
+                t.todoId.equals(todoId) &
+                t.kind.equals('delete') &
+                t.eventId.equals(eventId),
+          ))
+          .go();
+
+  Future<List<CalendarOpRow>> pendingFor(CalendarProvider provider) =>
+      (select(calendarOps)..where(
+            (t) => provider == CalendarProvider.google
+                ? t.provider.isNull() | t.provider.equals(provider.wire)
+                : t.provider.equals(provider.wire),
+          ))
+          .get();
+
+  Future<bool> isPending(String id) async =>
+      await (select(
+        calendarOps,
+      )..where((t) => t.id.equals(id))).getSingleOrNull() !=
+      null;
+
+  Future<int> cancelForTodo(String todoId) =>
+      (delete(calendarOps)..where((t) => t.todoId.equals(todoId))).go();
+
   /// id 기준 upsert (없으면 insert, 있으면 전체 update).
   Future<void> enqueue(CalendarOpRow row) {
     return into(calendarOps).insertOnConflictUpdate(

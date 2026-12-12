@@ -1,15 +1,90 @@
+import 'dart:convert';
+import 'dart:ui' show Color;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:googleapis/calendar/v3.dart' as gcal;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:solo_todo/src/domain/recurrence.dart';
+import 'package:solo_todo/src/features/calendar/calendar_auth.dart';
 import 'package:solo_todo/src/features/calendar/calendar_event.dart';
 import 'package:solo_todo/src/features/calendar/google_calendar_gateway.dart';
+import 'package:solo_todo/src/features/calendar/google_events_service.dart';
 
 /// provider 중립 [CalEvent] ↔ `googleapis` 이벤트 변환.
 ///
 /// 이 변환이 구글 연동의 **유일한** 접점이 됐다. 여기가 어긋나면 기존 동기화가
 /// 통째로 조용히 틀어지므로, 왕복과 각 필드의 대응을 하나씩 고정한다.
 void main() {
+  test('Google 일정의 colorId를 조회한 색상표로 표시한다', () async {
+    final service = GoogleEventsService(
+      _Auth(
+        MockClient((request) async {
+          final colors = request.url.path.endsWith('/colors');
+          return http.Response(
+            jsonEncode(
+              colors
+                  ? {
+                      'event': {
+                        '4': {'background': '#008855'},
+                      },
+                    }
+                  : {
+                      'items': [
+                        {
+                          'id': 'item',
+                          'start': {'date': '2026-08-15'},
+                          'colorId': '4',
+                        },
+                      ],
+                    },
+            ),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      ),
+    );
+    final items = await service.listRange(
+      DateTime(2026, 8, 1),
+      DateTime(2026, 9, 1),
+    );
+    expect(items.single.color, const Color(0xff008855));
+  });
+
+  test('Google 유입 일정은 PATCH로 수정하고 반복·색상·설명을 보내지 않는다', () async {
+    final requests = <http.Request>[];
+    final gateway = GoogleCalendarGateway(
+      _Auth(
+        MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            '{}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      ),
+    );
+    await gateway.updateEvent(
+      'primary',
+      'ev',
+      CalEvent(
+        title: '변경',
+        description: '자동 설명',
+        fromCalendar: true,
+        markDone: true,
+        recurrence: fromGoogleEvent(
+          gcal.Event(recurrence: ['RRULE:FREQ=DAILY']),
+        ).recurrence,
+      ),
+    );
+    final request = requests.single;
+    expect(request.method, 'PATCH');
+    expect(jsonDecode(utf8.decode(request.bodyBytes)), {'summary': '변경'});
+  });
+
   group('CalEvent → gcal.Event', () {
     test('종일은 date, 시간은 dateTime(UTC) 으로 나간다', () {
       final allDay = toGoogleEvent(
@@ -216,4 +291,13 @@ void main() {
       expect(back.start!.dateTime, isNull);
     });
   });
+}
+
+class _Auth implements CalendarAuth {
+  _Auth(this.client);
+  final http.Client client;
+  @override
+  Future<http.Client> authedClient() async => client;
+  @override
+  Future<void> signOut() async {}
 }

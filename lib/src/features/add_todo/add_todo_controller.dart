@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/calendar_aware_todo_repository.dart';
 import '../../data/providers.dart';
 import '../../data/todo_repository.dart';
 import '../../domain/category.dart';
@@ -141,14 +142,21 @@ class AddTodoController {
   final TodoRepository repo;
   final DateTime Function() now;
 
-  /// null 이면 Google OAuth 미설정 → addToCalendar 가 true 여도 자동 skip.
+  /// Google OAuth 구성 여부. 실제 등록은 연결된 저장소에서 처리한다.
   final CalendarService? calendar;
 
-  /// 1) Todo.create 으로 새 todo 생성 + repo.upsert
-  /// 2) addToCalendar && dueAt != null && calendar != null 이면 Calendar 이벤트 생성 후
-  ///    eventId 를 todo 에 붙여서 다시 upsert
-  /// Calendar 호출 실패는 fatal X — todo 자체는 보존. UI 에 안내할 warning 메시지를
-  /// 결과에 포함해 반환.
+  Future<void> _save(Todo todo, AddTodoSubmission submission) {
+    final target = repo;
+    if (target is CalendarAwareTodoRepository) {
+      return target.upsert(
+        todo,
+        addToCalendar: submission.addToCalendar,
+        destination: submission.destination,
+      );
+    }
+    return target.upsert(todo);
+  }
+
   Future<AddTodoResult> add(AddTodoSubmission s) async {
     // Task B — 신규 생성은 맨 위로. 같은 형제(parentId+category) min sortOrder - 1.
     final minSibling = await repo.minSiblingSortOrder(
@@ -182,7 +190,7 @@ class AddTodoController {
         isSeriesMaster: true,
       );
     }
-    await repo.upsert(todo);
+    await _save(todo, s);
 
     // 마스터면 anchor~오늘 발생분을 즉시 생성(첫 인스턴스가 바로 오늘 화면에 뜨도록).
     // 이후 발생분은 recurrenceMaterializerProvider 가 자정마다 채운다.
@@ -192,6 +200,9 @@ class AddTodoController {
         const {},
         now(),
       );
+      if (fresh.isEmpty) {
+        fresh.addAll(RecurrenceMaterializer.nextPending([todo], now()));
+      }
       for (final inst in fresh) {
         await repo.upsert(inst);
       }
@@ -200,7 +211,10 @@ class AddTodoController {
     // 캘린더 등록은 저장소 데코레이터가 큐에 넣어 처리한다 (위 upsert 시점에 이미
     // 판정됐다). 여기서 직접 이벤트를 만들면 데코레이터와 **둘 다** 만들어 이벤트가
     // 두 개 생긴다. 연동이 아예 설정되지 않은 경우만 사용자에게 알린다.
-    final warning = (s.addToCalendar && s.dueAt != null && calendar == null)
+    final warning =
+        (s.addToCalendar &&
+            s.dueAt != null &&
+            repo is! CalendarAwareTodoRepository)
         ? 'Google Calendar 연동이 설정되지 않아 등록을 건너뛰었어요.'
         : null;
     return AddTodoResult(todo: todo, calendarWarning: warning);
@@ -267,6 +281,7 @@ class AddTodoController {
               isAllDay: k.isAllDay,
               timeAnchor: k.timeAnchor,
               addToCalendar: k.addToCalendar,
+              destination: k.destination,
               type: k.type,
               description: k.description,
             ),
@@ -294,7 +309,7 @@ class AddTodoController {
       sortOrder: sortOrder,
     );
     // 캘린더 등록은 저장소 데코레이터가 처리한다 — 여기서 또 만들면 이벤트가 둘이 된다.
-    await repo.upsert(todo);
+    await _save(todo, s);
     return todo;
   }
 }
